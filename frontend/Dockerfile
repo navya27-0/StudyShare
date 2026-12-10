@@ -1,5 +1,5 @@
 # Multi-stage production build for React Vite Frontend
-FROM node:20-alpine AS build
+FROM node:20.20.0-alpine AS build
 
 WORKDIR /app
 

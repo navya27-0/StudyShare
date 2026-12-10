@@ -92,7 +92,7 @@ services:
         destination: "/index.html"
     envVars:
       - key: NODE_VERSION
-        value: 20.12.2
+        value: 20.20.0
       - key: VITE_API_URL
         fromService:
           name: studyshare-backend
