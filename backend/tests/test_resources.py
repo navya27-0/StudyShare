@@ -433,8 +433,8 @@ async def test_unit_and_semester_search_parsing(
 ):
     """Verify unit/semester search parsing preserves single-digit units (e.g. unit 3)."""
     from app.core.search_parser import parse_search_query
-    from app.database import async_session_maker
     from app.models.taxonomy import Subject, Topic, Unit
+    from tests.conftest import TestSessionLocal
 
     parsed = parse_search_query("CS201 unit 3 PYQ")
     assert parsed.unit_number == 3
@@ -448,7 +448,7 @@ async def test_unit_and_semester_search_parsing(
     import uuid
 
     subj_code = f"CS{uuid.uuid4().hex[:5].upper()}"
-    async with async_session_maker() as session:
+    async with TestSessionLocal() as session:
         subj = Subject(code=subj_code, name="Distributed Systems Test", semester=4)
         session.add(subj)
         await session.flush()
