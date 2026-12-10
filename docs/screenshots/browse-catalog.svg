@@ -93,9 +93,9 @@
 
     <!-- Main Content Stage (990px) -->
     <g transform="translate(280, 136)">
-      <!-- 1. 4-Step 10-Second Student Flow Guide -->
+      <!-- 1. 4-Step Student Flow Guide -->
       <rect width="940" height="66" rx="8" fill="#121215" stroke="#27272a" stroke-width="1"/>
-      <text x="20" y="26" class="txt-fnt" font-size="11" font-weight="700" fill="#ffffff" letter-spacing="0.5">QUICK STUDENT WORKFLOW (10 SECONDS TO EXAM NOTES)</text>
+      <text x="20" y="26" class="txt-fnt" font-size="11" font-weight="700" fill="#ffffff" letter-spacing="0.5">QUICK STUDENT WORKFLOW</text>
       <text x="820" y="26" class="txt-mono" font-size="10" fill="#10b981">● SYLLABUS ALIGNED</text>
 
       <!-- 4 Connected Steps -->
