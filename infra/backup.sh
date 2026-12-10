@@ -126,9 +126,43 @@ else
     echo "[INFO] No local uploads directory or backend container found; assuming objects reside in S3/R2 (enable bucket versioning separately)."
 fi
 
+# 3c. Write backup manifest with storage mode & SHA-256 checksums
+MANIFEST_FILE="${BACKUP_DIR}/${DB_NAME}_${TIMESTAMP}.manifest.json"
+compute_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        echo ""
+    fi
+}
+
+DB_SHA256=$(compute_sha256 "${BACKUP_FILE}")
+UPLOADS_SHA256=""
+STORAGE_MODE="${STORAGE_BACKEND:-local}"
+MANIFEST_UPLOADS_ARCHIVE="null"
+MANIFEST_UPLOADS_SHA="null"
+if [ "$UPLOADS_ARCHIVED" = "true" ] && [ -f "${UPLOADS_BACKUP_FILE}" ]; then
+    UPLOADS_SHA256=$(compute_sha256 "${UPLOADS_BACKUP_FILE}")
+    MANIFEST_UPLOADS_ARCHIVE="\"$(basename "${UPLOADS_BACKUP_FILE}")\""
+    MANIFEST_UPLOADS_SHA="\"${UPLOADS_SHA256}\""
+    STORAGE_MODE="local"
+fi
+
+cat > "${MANIFEST_FILE}" <<EOF
+{
+  "storage_backend": "${STORAGE_MODE}",
+  "db_dump": "$(basename "${BACKUP_FILE}")",
+  "db_sha256": "${DB_SHA256}",
+  "uploads_archive": ${MANIFEST_UPLOADS_ARCHIVE},
+  "uploads_sha256": ${MANIFEST_UPLOADS_SHA}
+}
+EOF
+
 # 4. Rotate backups older than RETENTION_DAYS
 echo "[INFO] Rotating backups older than ${RETENTION_DAYS} days in ${BACKUP_DIR}..."
-find "${BACKUP_DIR}" \( -name "*.sql.gz" -o -name "*_uploads.tar.gz" \) -type f -mtime +"${RETENTION_DAYS}" -exec rm -f {} + 2>/dev/null || true
+find "${BACKUP_DIR}" \( -name "*.sql.gz" -o -name "*_uploads.tar.gz" -o -name "*.manifest.json" \) -type f -mtime +"${RETENTION_DAYS}" -exec rm -f {} + 2>/dev/null || true
 
 # 5. External durable object storage upload (AWS S3, Cloudflare R2, MinIO)
 TARGET_S3_BUCKET="${S3_BACKUP_BUCKET:-${BACKUP_S3_BUCKET:-}}"
@@ -146,6 +180,7 @@ if [ -n "$TARGET_S3_BUCKET" ]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     if [ -n "$PYTHON_CMD" ] && [ -f "${SCRIPT_DIR}/s3_transfer.py" ]; then
         ${PYTHON_CMD} "${SCRIPT_DIR}/s3_transfer.py" upload "${BACKUP_FILE}" "${TARGET_S3_BUCKET}" "${TARGET_S3_PREFIX}"
+        ${PYTHON_CMD} "${SCRIPT_DIR}/s3_transfer.py" upload "${MANIFEST_FILE}" "${TARGET_S3_BUCKET}" "${TARGET_S3_PREFIX}"
         if [ "$UPLOADS_ARCHIVED" = "true" ] && [ -f "${UPLOADS_BACKUP_FILE}" ]; then
             ${PYTHON_CMD} "${SCRIPT_DIR}/s3_transfer.py" upload "${UPLOADS_BACKUP_FILE}" "${TARGET_S3_BUCKET}" "${TARGET_S3_PREFIX}"
         fi
@@ -156,6 +191,7 @@ if [ -n "$TARGET_S3_BUCKET" ]; then
             ENDPOINT_FLAG="--endpoint-url ${S3_ENDPOINT_URL:-${AWS_ENDPOINT_URL}}"
         fi
         aws s3 cp "${BACKUP_FILE}" "s3://${TARGET_S3_BUCKET}/${TARGET_S3_PREFIX}/$(basename "${BACKUP_FILE}")" ${ENDPOINT_FLAG}
+        aws s3 cp "${MANIFEST_FILE}" "s3://${TARGET_S3_BUCKET}/${TARGET_S3_PREFIX}/$(basename "${MANIFEST_FILE}")" ${ENDPOINT_FLAG}
         if [ "$UPLOADS_ARCHIVED" = "true" ] && [ -f "${UPLOADS_BACKUP_FILE}" ]; then
             aws s3 cp "${UPLOADS_BACKUP_FILE}" "s3://${TARGET_S3_BUCKET}/${TARGET_S3_PREFIX}/$(basename "${UPLOADS_BACKUP_FILE}")" ${ENDPOINT_FLAG}
         fi

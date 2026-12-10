@@ -575,3 +575,77 @@ async def test_uploads_archive_restore_preserves_downloadable_files(
         restored_dl = await client.get(f"/api/resources/{resource_id}/file")
         assert restored_dl.status_code == 200
         assert restored_dl.content == pdf_bytes
+
+        # Publish v2, re-archive, wipe, restore, and verify BOTH current (v2) and v1 remain downloadable
+        pdf_v2 = b"%PDF-1.4\n% Archive recovery v2\n1 0 obj <<>> endobj\n%%EOF"
+        v2_res = await client.put(
+            f"/api/resources/{resource_id}",
+            data={"changelog": "Added v2 notes", "base_version_number": "1"},
+            files={"file": ("recovery_v2.pdf", pdf_v2, "application/pdf")},
+            headers=auth_headers,
+        )
+        assert v2_res.status_code == 200
+        versions = {v["version_number"]: v["id"] for v in v2_res.json()["versions"]}
+
+        with tarfile.open(archive_path, "w:gz") as tar:
+            tar.add(uploads_dir, arcname=".")
+
+        shutil.rmtree(uploads_dir)
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(archive_path, "r:gz") as tar:
+            tar.extractall(uploads_dir, filter="data")
+
+        dl_curr = await client.get(f"/api/resources/{resource_id}/file")
+        assert dl_curr.status_code == 200
+        assert dl_curr.content == pdf_v2
+
+        dl_v1 = await client.get(f"/api/resources/{resource_id}/versions/{versions[1]}/file")
+        assert dl_v1.status_code == 200
+        assert dl_v1.content == pdf_bytes
+
+
+@pytest.mark.skipif(not has_bash, reason="bash required to test restore.sh")
+def test_restore_script_fails_when_required_uploads_archive_missing():
+    """restore.sh must fail clearly when the backup manifest requires a missing uploads archive."""
+    import hashlib
+    import json
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir=REPO_ROOT) as td:
+        tmp_dir = Path(td)
+        sql_file = tmp_dir / "studyshare_20261021_020000.sql.gz"
+        sql_file.write_bytes(b"fake-gz-payload")
+        sql_sha = hashlib.sha256(sql_file.read_bytes()).hexdigest()
+
+        manifest_file = tmp_dir / "studyshare_20261021_020000.manifest.json"
+        manifest_file.write_text(
+            json.dumps(
+                {
+                    "storage_backend": "local",
+                    "db_dump": sql_file.name,
+                    "db_sha256": sql_sha,
+                    "uploads_archive": "studyshare_uploads_20261021_020000.tar.gz",
+                    "uploads_sha256": "deadbeef",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        rel_sql = sql_file.relative_to(REPO_ROOT).as_posix()
+        rel_uploads = (tmp_dir / "uploads_target").relative_to(REPO_ROOT).as_posix()
+        env = {
+            **os.environ,
+            "DATABASE_URL": "postgresql://user:pass@localhost:5432/testdb",
+            "RESTORE_UPLOADS_DIR": rel_uploads,
+        }
+        proc = subprocess.run(
+            ["bash", "infra/restore.sh", rel_sql],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        assert proc.returncode != 0
+        combined = proc.stdout + proc.stderr
+        assert "uploads archive" in combined.lower()
