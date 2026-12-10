@@ -424,3 +424,205 @@ async def test_governed_download_versions_and_link_redirect(
     # Non-existent resource
     res_missing = await client.get("/api/resources/99999/file", headers=auth_headers)
     assert res_missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_unit_and_semester_search_parsing(
+    client: AsyncClient,
+    auth_headers: dict,
+):
+    """Verify unit/semester search parsing preserves single-digit units (e.g. unit 3)."""
+    from app.core.search_parser import parse_search_query
+    from app.database import async_session_maker
+    from app.models.taxonomy import Subject, Topic, Unit
+
+    parsed = parse_search_query("CS201 unit 3 PYQ")
+    assert parsed.unit_number == 3
+    assert parsed.remaining_text == "cs201 pyq"
+
+    parsed_sem = parse_search_query("sem 5 unit 10 dijkstra")
+    assert parsed_sem.semester == 5
+    assert parsed_sem.unit_number == 10
+    assert parsed_sem.remaining_text == "dijkstra"
+
+    import uuid
+
+    subj_code = f"CS{uuid.uuid4().hex[:5].upper()}"
+    async with async_session_maker() as session:
+        subj = Subject(code=subj_code, name="Distributed Systems Test", semester=4)
+        session.add(subj)
+        await session.flush()
+
+        u1 = Unit(subject_id=subj.id, unit_number=1, title="Unit 1 Consensus")
+        u3 = Unit(subject_id=subj.id, unit_number=3, title="Unit 3 Replication")
+        session.add_all([u1, u3])
+        await session.flush()
+
+        t1 = Topic(unit_id=u1.id, title="Paxos Notes")
+        t3 = Topic(unit_id=u3.id, title="Raft Notes")
+        session.add_all([t1, t3])
+        await session.commit()
+        t1_id, t3_id = t1.id, t3.id
+
+    pdf_bytes = b"%PDF-1.4\n% unit search test\n1 0 obj <<>> endobj\n%%EOF"
+    r1 = await client.post(
+        "/api/resources",
+        data={
+            "topic_id": str(t1_id),
+            "type": "paper",
+            "title": f"{subj_code} Dijkstra Midsem PYQ",
+            "semester": "4",
+        },
+        files={"file": ("u1.pdf", pdf_bytes, "application/pdf")},
+        headers=auth_headers,
+    )
+    assert r1.status_code == 201
+
+    r3 = await client.post(
+        "/api/resources",
+        data={
+            "topic_id": str(t3_id),
+            "type": "paper",
+            "title": f"{subj_code} Dijkstra Endsem PYQ",
+            "semester": "4",
+        },
+        files={"file": ("u3.pdf", pdf_bytes, "application/pdf")},
+        headers=auth_headers,
+    )
+    assert r3.status_code == 201
+
+    res_u3 = await client.get(f"/api/resources?q={subj_code}%20unit%203%20PYQ")
+    assert res_u3.status_code == 200
+    ids_u3 = [item["id"] for item in res_u3.json()["items"]]
+    assert r3.json()["id"] in ids_u3
+    assert r1.json()["id"] not in ids_u3
+
+    res_u1 = await client.get(f"/api/resources?q={subj_code}%20unit%201%20PYQ")
+    assert res_u1.status_code == 200
+    ids_u1 = [item["id"] for item in res_u1.json()["items"]]
+    assert r1.json()["id"] in ids_u1
+    assert r3.json()["id"] not in ids_u1
+
+    res_u10 = await client.get(f"/api/resources?q={subj_code}%20unit%2010%20PYQ")
+    assert res_u10.status_code == 200
+    assert res_u10.json()["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_download_semantics_inline_preview_and_missing_file(
+    client: AsyncClient,
+    auth_headers: dict,
+    tmp_path,
+):
+    """Inline previews and 404 missing files must not increment downloads_count."""
+    from unittest.mock import patch
+
+    from app.config import get_settings
+    from app.core.storage import _local_storage_singleton
+
+    settings = get_settings()
+    uploads_dir = tmp_path / "dl_semantics_uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    pdf_bytes = b"%PDF-1.4\n% download semantics\n1 0 obj <<>> endobj\n%%EOF"
+
+    with (
+        patch.object(settings, "UPLOAD_DIR", str(uploads_dir)),
+        patch.object(_local_storage_singleton, "base_dir", uploads_dir.resolve()),
+    ):
+        tax_res = await client.get("/api/resources/taxonomy")
+        topic_id = tax_res.json()[0]["units"][0]["topics"][0]["id"]
+
+        create_res = await client.post(
+            "/api/resources",
+            data={
+                "topic_id": str(topic_id),
+                "type": "notes",
+                "title": "Download Semantics Test",
+                "semester": "3",
+            },
+            files={"file": ("dl_test.pdf", pdf_bytes, "application/pdf")},
+            headers=auth_headers,
+        )
+        assert create_res.status_code == 201
+        rid = create_res.json()["id"]
+
+        # Inline PDF preview must NOT increment downloads_count
+        inline_res = await client.get(f"/api/resources/{rid}/file?inline=true")
+        assert inline_res.status_code == 200
+        assert (await client.get(f"/api/resources/{rid}")).json()["downloads_count"] == 0
+
+        # Explicit download increments once, and duplicate within window is deduplicated
+        dl_1 = await client.get(f"/api/resources/{rid}/file", headers=auth_headers)
+        assert dl_1.status_code == 200
+        assert (await client.get(f"/api/resources/{rid}")).json()["downloads_count"] == 1
+
+        dl_2 = await client.get(f"/api/resources/{rid}/file", headers=auth_headers)
+        assert dl_2.status_code == 200
+        assert (await client.get(f"/api/resources/{rid}")).json()["downloads_count"] == 1
+
+        # Missing physical file returns 404 and does not increment downloads_count
+        for f in uploads_dir.rglob("*.pdf"):
+            f.unlink()
+        missing_res = await client.get(f"/api/resources/{rid}/file")
+        assert missing_res.status_code == 404
+        assert (await client.get(f"/api/resources/{rid}")).json()["downloads_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_revision_conflict_returns_409_and_cleans_up(
+    client: AsyncClient,
+    auth_headers: dict,
+    tmp_path,
+):
+    """Stale base_version_number returns 409 Conflict and deletes the rejected upload."""
+    from unittest.mock import patch
+
+    from app.config import get_settings
+    from app.core.storage import _local_storage_singleton
+
+    settings = get_settings()
+    uploads_dir = tmp_path / "conflict_uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    pdf_bytes = b"%PDF-1.4\n% conflict test\n1 0 obj <<>> endobj\n%%EOF"
+
+    with (
+        patch.object(settings, "UPLOAD_DIR", str(uploads_dir)),
+        patch.object(_local_storage_singleton, "base_dir", uploads_dir.resolve()),
+    ):
+        tax_res = await client.get("/api/resources/taxonomy")
+        topic_id = tax_res.json()[0]["units"][0]["topics"][0]["id"]
+
+        create_res = await client.post(
+            "/api/resources",
+            data={
+                "topic_id": str(topic_id),
+                "type": "notes",
+                "title": "Revision Conflict Test",
+                "semester": "3",
+            },
+            files={"file": ("v1.pdf", pdf_bytes, "application/pdf")},
+            headers=auth_headers,
+        )
+        assert create_res.status_code == 201
+        rid = create_res.json()["id"]
+
+        ok_v2 = await client.put(
+            f"/api/resources/{rid}",
+            data={"changelog": "First v2 update", "base_version_number": "1"},
+            files={"file": ("v2.pdf", pdf_bytes, "application/pdf")},
+            headers=auth_headers,
+        )
+        assert ok_v2.status_code == 200
+        files_after_v2 = list(uploads_dir.rglob("*.pdf"))
+        assert len(files_after_v2) == 2
+
+        conflict_v2 = await client.put(
+            f"/api/resources/{rid}",
+            data={"changelog": "Stale v2 update", "base_version_number": "1"},
+            files={"file": ("stale.pdf", pdf_bytes, "application/pdf")},
+            headers=auth_headers,
+        )
+        assert conflict_v2.status_code == 409
+        assert conflict_v2.json()["detail"]["latest_version"] == 2
+        # Rejected upload must not leave orphaned PDFs on disk
+        assert len(list(uploads_dir.rglob("*.pdf"))) == 2

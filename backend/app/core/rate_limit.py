@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.models.security import LoginAttempt, RevokedToken
+from app.models.security import EngagementEvent, LoginAttempt, RevokedToken
 
 logger = logging.getLogger("studyshare.security")
 settings = get_settings()
@@ -214,6 +214,48 @@ class CounterDeduplicator:
                 self._seen = {k: ts for k, ts in self._seen.items() if ts > cutoff}
             return True
 
+    async def should_increment_async(
+        self, actor_key: str, resource_id: int, action: str, db: AsyncSession | None = None
+    ) -> bool:
+        """
+        Cross-worker deduplication check backed by engagement_events when a DB session is provided.
+        """
+        now = time.time()
+        composite_key = f"{action}:{resource_id}:{actor_key}"
+        with self._lock:
+            last_seen = self._seen.get(composite_key)
+            if last_seen is not None and (now - last_seen) < self.window_seconds:
+                return False
+
+        if db is not None:
+            now_dt = datetime.now(UTC)
+            cutoff_dt = now_dt - timedelta(seconds=self.window_seconds)
+            try:
+                stmt = (
+                    select(EngagementEvent.id)
+                    .where(
+                        EngagementEvent.key == composite_key,
+                        EngagementEvent.recorded_at > cutoff_dt,
+                    )
+                    .limit(1)
+                )
+                existing = (await db.execute(stmt)).scalar_one_or_none()
+                if existing is not None:
+                    with self._lock:
+                        self._seen[composite_key] = now
+                    return False
+                db.add(EngagementEvent(key=composite_key, recorded_at=now_dt))
+                await db.flush()
+            except Exception as exc:
+                logger.warning("Database engagement deduplication check failed: %s", exc)
+
+        with self._lock:
+            self._seen[composite_key] = now
+            if len(self._seen) > 2000:
+                cutoff = now - self.window_seconds
+                self._seen = {k: ts for k, ts in self._seen.items() if ts > cutoff}
+        return True
+
     def clear(self) -> None:
         with self._lock:
             self._seen.clear()
@@ -391,10 +433,14 @@ async def cleanup_security_tables(
         del_attempts_stmt = delete(LoginAttempt).where(LoginAttempt.attempted_at <= cutoff_dt)
         res_attempts = await db.execute(del_attempts_stmt)
 
+        del_events_stmt = delete(EngagementEvent).where(EngagementEvent.recorded_at <= cutoff_dt)
+        res_events = await db.execute(del_events_stmt)
+
         await db.commit()
         return {
             "pruned_tokens": res_tokens.rowcount or 0,
             "pruned_attempts": res_attempts.rowcount or 0,
+            "pruned_engagement_events": res_events.rowcount or 0,
         }
     except Exception as exc:
         await db.rollback()

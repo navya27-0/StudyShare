@@ -18,7 +18,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import FileResponse, RedirectResponse, Response
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -27,6 +27,7 @@ from app.api.deps import get_client_ip, get_current_user, get_optional_current_u
 from app.config import get_settings
 from app.core.ranking import compute_ranking_score, get_ranking_sql_expression
 from app.core.rate_limit import counter_deduplicator
+from app.core.search_parser import parse_search_query
 from app.core.storage import StorageProvider, StorageResult, get_storage_provider
 from app.database import get_db_session
 from app.models.enums import ReportStatus, ResourceType, UserRole, VoteType
@@ -179,32 +180,54 @@ def _serialize_resource_item(
     )
 
 
+def _serialize_version(
+    v: ResourceVersion, resource_id: int, resource_type: ResourceType
+) -> ResourceVersionResponse:
+    ver_resp = ResourceVersionResponse.model_validate(
+        {
+            "id": v.id,
+            "resource_id": v.resource_id,
+            "version_number": v.version_number,
+            "file_url": v.file_url,
+            "download_url": f"/api/resources/{resource_id}/versions/{v.id}/file",
+            "changelog": v.changelog,
+            "file_size_bytes": v.file_size_bytes,
+            "page_count": v.page_count,
+            "uploaded_by": v.uploaded_by,
+            "is_verified": bool(getattr(v, "is_verified", False)),
+            "verified_by": v.verified_by
+            if isinstance(getattr(v, "verified_by", None), int)
+            else None,
+            "verified_by_name": (
+                v.verifier.display_name
+                if isinstance(getattr(getattr(v, "verifier", None), "display_name", None), str)
+                else None
+            ),
+            "verified_at": getattr(v, "verified_at", None)
+            if not hasattr(getattr(v, "verified_at", None), "_mock_name")
+            else None,
+            "created_at": v.created_at,
+        }
+    )
+    if resource_type != ResourceType.LINK and ver_resp.file_url.startswith(("http://", "https://")):
+        ver_resp.file_url = ver_resp.download_url or ver_resp.file_url
+    return ver_resp
+
+
 def _serialize_resource_detail(
     resource: Resource,
     is_bookmarked: bool = False,
     user_vote: str | None = None,
 ) -> ResourceDetailResponse:
     base_item = _serialize_resource_item(resource, is_bookmarked=is_bookmarked, user_vote=user_vote)
-    current_ver = None
-    if resource.current_version:
-        current_ver = ResourceVersionResponse.model_validate(resource.current_version)
-        cur_download_url = f"/api/resources/{resource.id}/versions/{current_ver.id}/file"
-        current_ver.download_url = cur_download_url
-        if resource.type != ResourceType.LINK and current_ver.file_url.startswith(
-            ("http://", "https://")
-        ):
-            current_ver.file_url = cur_download_url
-
-    versions_list = []
-    for v in resource.versions or []:
-        ver_resp = ResourceVersionResponse.model_validate(v)
-        ver_download_url = f"/api/resources/{resource.id}/versions/{v.id}/file"
-        ver_resp.download_url = ver_download_url
-        if resource.type != ResourceType.LINK and ver_resp.file_url.startswith(
-            ("http://", "https://")
-        ):
-            ver_resp.file_url = ver_download_url
-        versions_list.append(ver_resp)
+    current_ver = (
+        _serialize_version(resource.current_version, resource.id, resource.type)
+        if resource.current_version
+        else None
+    )
+    versions_list = [
+        _serialize_version(v, resource.id, resource.type) for v in (resource.versions or [])
+    ]
 
     # Security & Moderation Enforcement:
     # Direct presigned URLs are not exposed in detail responses. All file downloads
@@ -291,88 +314,71 @@ async def list_resources(
 
     # 2. Student-Oriented Search across Title, Description, Course, Unit, Topic, Contributor & Synonyms
     if q and q.strip():
-        search_query = q.strip()
-        q_lower = search_query.lower()
+        parsed = parse_search_query(q)
 
-        # Synonym expansion for common student search terms
-        synonym_types: list[ResourceType] = []
-        if any(
-            term in q_lower
-            for term in (
-                "pyq",
-                "past paper",
-                "last year",
-                "question paper",
-                "exam paper",
-                "midterm",
-            )
-        ):
-            synonym_types.extend([ResourceType.PAPER, ResourceType.QUESTION_BANK])
-        if any(term in q_lower for term in ("lab", "manual", "practical", "code")):
-            synonym_types.append(ResourceType.LAB_RECORD)
-        if any(term in q_lower for term in ("note", "lecture", "slide", "summary")):
-            synonym_types.append(ResourceType.NOTES)
+        # Enforce explicit syllabus constraints parsed from phrases like "unit 3" or "semester 5"
+        if parsed.unit_number is not None and unit_id is None:
+            base_stmt = base_stmt.where(Unit.unit_number == parsed.unit_number)
+        if parsed.semester is not None and semester is None:
+            base_stmt = base_stmt.where(Resource.semester == parsed.semester)
 
-        bind = db.bind
-        dialect_name = bind.dialect.name if bind else "postgresql"
+        search_text = parsed.remaining_text
+        if search_text:
+            bind = db.bind
+            dialect_name = bind.dialect.name if bind else "postgresql"
 
-        broad_ilike = [
-            Resource.title.ilike(f"%{search_query}%"),
-            Resource.description.ilike(f"%{search_query}%"),
-            Subject.code.ilike(f"%{search_query}%"),
-            Subject.name.ilike(f"%{search_query}%"),
-            Unit.title.ilike(f"%{search_query}%"),
-            Topic.title.ilike(f"%{search_query}%"),
-            User.display_name.ilike(f"%{search_query}%"),
-            Resource.file_url.ilike(f"%{search_query}%"),
-        ]
+            broad_ilike = [
+                Resource.title.ilike(f"%{search_text}%"),
+                Resource.description.ilike(f"%{search_text}%"),
+                Subject.code.ilike(f"%{search_text}%"),
+                Subject.name.ilike(f"%{search_text}%"),
+                Unit.title.ilike(f"%{search_text}%"),
+                Topic.title.ilike(f"%{search_text}%"),
+                User.display_name.ilike(f"%{search_text}%"),
+                Resource.file_url.ilike(f"%{search_text}%"),
+            ]
 
-        # Multi-token composite matching (e.g. "cs201 graph", "unit 3 dijkstra")
-        tokens = [
-            t
-            for t in q_lower.replace("-", " ").split()
-            if len(t) >= 2 and t not in ("unit", "sem", "semester", "the", "and", "for")
-        ]
-        token_clauses = []
-        if len(tokens) > 1:
-            per_token_matches = []
-            for tok in tokens[:5]:
-                tok_conds = [
-                    Resource.title.ilike(f"%{tok}%"),
-                    Resource.description.ilike(f"%{tok}%"),
-                    Subject.code.ilike(f"%{tok}%"),
-                    Subject.name.ilike(f"%{tok}%"),
-                    Unit.title.ilike(f"%{tok}%"),
-                    Topic.title.ilike(f"%{tok}%"),
-                    User.display_name.ilike(f"%{tok}%"),
-                ]
-                if tok in ("pyq", "pyqs", "paper", "papers"):
-                    tok_conds.append(
-                        Resource.type.in_([ResourceType.PAPER, ResourceType.QUESTION_BANK])
-                    )
-                if tok in ("note", "notes"):
-                    tok_conds.append(Resource.type == ResourceType.NOTES)
-                if tok.isdigit():
-                    tok_conds.append(Unit.unit_number == int(tok))
-                per_token_matches.append(or_(*tok_conds))
-            token_clauses.append(and_(*per_token_matches))
+            tokens = parsed.tokens
+            token_clauses = []
+            if len(tokens) > 1:
+                per_token_matches = []
+                for tok in tokens[:5]:
+                    tok_conds = [
+                        Resource.title.ilike(f"%{tok}%"),
+                        Resource.description.ilike(f"%{tok}%"),
+                        Subject.code.ilike(f"%{tok}%"),
+                        Subject.name.ilike(f"%{tok}%"),
+                        Unit.title.ilike(f"%{tok}%"),
+                        Topic.title.ilike(f"%{tok}%"),
+                        User.display_name.ilike(f"%{tok}%"),
+                    ]
+                    if tok in ("pyq", "pyqs", "paper", "papers"):
+                        tok_conds.append(
+                            Resource.type.in_([ResourceType.PAPER, ResourceType.QUESTION_BANK])
+                        )
+                    if tok in ("note", "notes"):
+                        tok_conds.append(Resource.type == ResourceType.NOTES)
+                    if tok.isdigit():
+                        tok_conds.append(Unit.unit_number == int(tok))
+                    per_token_matches.append(or_(*tok_conds))
+                token_clauses.append(and_(*per_token_matches))
 
-        if synonym_types and len(tokens) == 1:
-            broad_ilike.append(Resource.type.in_(synonym_types))
+            if parsed.synonym_types and len(tokens) <= 1:
+                broad_ilike.append(Resource.type.in_(parsed.synonym_types))
 
-        if dialect_name == "postgresql":
-            ts_vector = func.to_tsvector(
-                "english",
-                Resource.title + " " + func.coalesce(Resource.description, ""),
-            )
-            fts_filter = or_(
-                ts_vector.op("@@")(func.websearch_to_tsquery("english", search_query)),
-                *broad_ilike,
-                *token_clauses,
-            )
-            base_stmt = base_stmt.where(fts_filter)
-        else:
-            base_stmt = base_stmt.where(or_(*broad_ilike, *token_clauses))
+            if dialect_name == "postgresql":
+                ts_vector = func.to_tsvector(
+                    "english",
+                    Resource.title + " " + func.coalesce(Resource.description, ""),
+                )
+                fts_filter = or_(
+                    ts_vector.op("@@")(func.websearch_to_tsquery("english", search_text)),
+                    *broad_ilike,
+                    *token_clauses,
+                )
+                base_stmt = base_stmt.where(fts_filter)
+            else:
+                base_stmt = base_stmt.where(or_(*broad_ilike, *token_clauses))
 
     # 3. Compute Total Count
     count_stmt = select(func.count()).select_from(base_stmt.order_by(None).subquery())
@@ -643,8 +649,8 @@ async def get_resource(
         .execution_options(populate_existing=True)
         .options(
             selectinload(Resource.uploader),
-            selectinload(Resource.current_version),
-            selectinload(Resource.versions),
+            selectinload(Resource.current_version).selectinload(ResourceVersion.verifier),
+            selectinload(Resource.versions).selectinload(ResourceVersion.verifier),
             selectinload(Resource.topic).selectinload(Topic.unit).selectinload(Unit.subject),
         )
     )
@@ -657,11 +663,16 @@ async def get_resource(
             detail=f"Resource with ID {resource_id} was not found.",
         )
 
-    # Deduplicated view counter increment (prevents refresh spam)
+    # Deduplicated atomic view counter increment (prevents refresh spam & lost updates)
     actor_key = f"user:{current_user.id}" if current_user else f"ip:{get_client_ip(request)}"
-    if counter_deduplicator.should_increment(actor_key, resource_id, "view"):
-        resource.views_count += 1
+    if await counter_deduplicator.should_increment_async(actor_key, resource_id, "view", db):
+        await db.execute(
+            update(Resource)
+            .where(Resource.id == resource_id)
+            .values(views_count=Resource.views_count + 1)
+        )
         await db.commit()
+        await db.refresh(resource, attribute_names=["views_count"])
 
     is_bookmarked = False
     user_vote: str | None = None
@@ -821,6 +832,9 @@ async def update_resource(
     description: str | None = Form(None, max_length=5000),
     page_count: int | None = Form(None, ge=1),
     external_url: str | None = Form(None),
+    base_version_number: int | None = Form(
+        None, ge=1, description="Expected active version number for optimistic concurrency"
+    ),
     file: UploadFile | None = File(None),
 ):
     """
@@ -849,9 +863,20 @@ async def update_resource(
             detail="You do not have permission to modify this resource. Only the owner or an admin can update it.",
         )
 
-    # 3. Determine next version number
+    # 3. Determine next version number & enforce optimistic concurrency if base_version_number supplied
     current_versions = resource.versions or []
     max_ver = max((v.version_number for v in current_versions), default=0)
+    if base_version_number is not None and base_version_number != max_ver:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": (
+                    f"Version conflict: this resource was already updated to v{max_ver} "
+                    f"(you started from v{base_version_number}). Reload before publishing."
+                ),
+                "latest_version": max_ver,
+            },
+        )
     next_ver_number = max_ver + 1
 
     # 4. Handle file / link update
@@ -872,7 +897,7 @@ async def update_resource(
         file_url = storage_result.file_url
         file_size_bytes = storage_result.file_size_bytes
 
-    # 5. Create new ResourceVersion record and update metadata with rollback cleanup
+    # 5. Create new ResourceVersion record (new revisions start unverified / awaiting review)
     try:
         new_version = ResourceVersion(
             resource_id=resource.id,
@@ -882,6 +907,7 @@ async def update_resource(
             uploaded_by=current_user.id,
             file_size_bytes=file_size_bytes,
             page_count=page_count if page_count is not None else resource.page_count,
+            is_verified=False,
         )
         db.add(new_version)
         await db.flush()
@@ -893,6 +919,7 @@ async def update_resource(
         resource.current_version_id = new_version.id
         resource.file_url = file_url
         resource.file_size_bytes = file_size_bytes
+        resource.is_verified = False
         if page_count is not None:
             resource.page_count = page_count
         if title and title.strip():
@@ -903,6 +930,24 @@ async def update_resource(
 
         res_id = resource.id
         await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if storage_result and storage_result.storage_key:
+            try:
+                await storage.delete_file(storage_result.storage_key)
+            except Exception as cleanup_err:
+                logger.warning(
+                    "Failed to clean up orphaned update upload file %s: %s",
+                    storage_result.storage_key,
+                    cleanup_err,
+                )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Another revision was published concurrently. Please reload and try again.",
+                "latest_version": next_ver_number,
+            },
+        ) from exc
     except Exception:
         await db.rollback()
         if storage_result and storage_result.storage_key:
@@ -1179,6 +1224,24 @@ async def report_resource(
     )
 
 
+async def _record_download_event(
+    db: AsyncSession,
+    request: Request,
+    resource_id: int,
+    current_user: User | None,
+) -> bool:
+    actor_key = f"user:{current_user.id}" if current_user else f"ip:{get_client_ip(request)}"
+    if await counter_deduplicator.should_increment_async(actor_key, resource_id, "download", db):
+        await db.execute(
+            update(Resource)
+            .where(Resource.id == resource_id)
+            .values(downloads_count=Resource.downloads_count + 1)
+        )
+        await db.commit()
+        return True
+    return False
+
+
 @router.post("/{resource_id}/download")
 async def record_download(
     resource_id: int,
@@ -1187,16 +1250,12 @@ async def record_download(
     current_user: Annotated[User | None, Depends(get_optional_current_user)] = None,
 ):
     """
-    Increment download counter on resource with per-user/per-IP deduplication.
+    Increment download counter on resource with atomic SQL update and cross-worker deduplication.
     """
     resource = await _get_active_resource_or_404(db, resource_id)
-
-    actor_key = f"user:{current_user.id}" if current_user else f"ip:{get_client_ip(request)}"
-    if counter_deduplicator.should_increment(actor_key, resource_id, "download"):
-        resource.downloads_count += 1
-        await db.commit()
-
-    return {"resource_id": resource_id, "downloads_count": resource.downloads_count}
+    incremented = await _record_download_event(db, request, resource_id, current_user)
+    new_count = resource.downloads_count + (1 if incremented else 0)
+    return {"resource_id": resource_id, "downloads_count": new_count}
 
 
 @router.get("/{resource_id}/file")
@@ -1211,11 +1270,10 @@ async def download_resource_file(
     ),
 ):
     """
-    Governed file download endpoint.
+    Governed file delivery endpoint.
     - Enforces moderation/deletion status (fails closed on soft-deleted resources with 404).
-    - Increments download counter with per-user/per-IP deduplication.
-    - If S3/R2/MinIO storage backend: returns HTTP 307 temporary redirect to a signed presigned URL.
-    - If local storage backend: serves governed FileResponse with attachment headers and nosniff.
+    - Inline previews (inline=true) do NOT increment downloads_count.
+    - Explicit downloads increment downloads_count atomically ONLY after file delivery is resolved.
     """
     stmt = (
         select(Resource).options(selectinload(Resource.versions)).where(Resource.id == resource_id)
@@ -1239,14 +1297,10 @@ async def download_resource_file(
             )
         target_file_url = matched_ver.file_url
 
-    # Increment download counter with deduplication
-    actor_key = f"user:{current_user.id}" if current_user else f"ip:{get_client_ip(request)}"
-    if counter_deduplicator.should_increment(actor_key, resource_id, "download"):
-        resource.downloads_count += 1
-        await db.commit()
-
-    # Link resources redirect to external URL
+    # Link resources redirect to external URL (outbound open)
     if resource.type == ResourceType.LINK:
+        if not inline:
+            await _record_download_event(db, request, resource_id, current_user)
         return RedirectResponse(
             url=target_file_url,
             status_code=status.HTTP_307_TEMPORARY_REDIRECT,
@@ -1256,13 +1310,15 @@ async def download_resource_file(
     storage_provider = get_storage_provider()
     if settings.STORAGE_BACKEND.lower() in ("s3", "r2", "minio"):
         presigned_url = storage_provider.generate_presigned_url(target_file_url, expires_in=3600)
+        if not inline:
+            await _record_download_event(db, request, resource_id, current_user)
         return RedirectResponse(
             url=presigned_url,
             status_code=status.HTTP_307_TEMPORARY_REDIRECT,
             headers={"Cache-Control": "no-store, private"},
         )
 
-    # Local file storage
+    # Local file storage: validate path and verify file exists BEFORE recording a download
     clean_path = target_file_url.removeprefix("/uploads/").lstrip("/")
     upload_dir = Path(settings.UPLOAD_DIR).resolve()
     candidate = (upload_dir / clean_path).resolve()
@@ -1280,6 +1336,8 @@ async def download_resource_file(
     disposition = "inline" if inline else "attachment"
 
     if candidate.exists() and candidate.is_file():
+        if not inline:
+            await _record_download_event(db, request, resource_id, current_user)
         return FileResponse(
             path=candidate,
             filename=download_filename,
@@ -1296,6 +1354,8 @@ async def download_resource_file(
     if clean_path.lower().endswith(".pdf") and not is_real_upload and not is_prod:
         from app.main import SEED_DEMO_PDF_BYTES
 
+        if not inline:
+            await _record_download_event(db, request, resource_id, current_user)
         return Response(
             content=SEED_DEMO_PDF_BYTES,
             media_type="application/pdf",
