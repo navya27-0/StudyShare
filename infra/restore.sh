@@ -76,7 +76,12 @@ if echo "$BACKUP_FILE" | grep -qE '^s3://'; then
     }
 
     fetch_s3 "${BACKUP_FILE}" "${TMP_RESTORE_DIR}"
-    fetch_s3 "${MANIFEST_URI}" "${TMP_RESTORE_DIR}" >/dev/null 2>&1 || true
+    if [ "${ALLOW_LEGACY_DB_ONLY_RESTORE:-false}" = "true" ]; then
+        fetch_s3 "${MANIFEST_URI}" "${TMP_RESTORE_DIR}" >/dev/null 2>&1 || true
+    else
+        echo "[INFO] Fetching required backup manifest '${MANIFEST_URI}'..."
+        fetch_s3 "${MANIFEST_URI}" "${TMP_RESTORE_DIR}"
+    fi
 
     MANIFEST_LOCAL="${TMP_RESTORE_DIR}/$(basename "${MANIFEST_URI}")"
     MANIFEST_NEEDS_UPLOADS="false"
@@ -111,6 +116,10 @@ fi
 # Verify manifest requirements and SHA-256 checksums before mutating state
 MANIFEST_FILE="${BACKUP_FILE%.sql.gz}.manifest.json"
 UPLOADS_ARCHIVE="${UPLOADS_BACKUP_FILE:-${BACKUP_FILE%.sql.gz}_uploads.tar.gz}"
+if [ ! -f "$MANIFEST_FILE" ] && [ "${ALLOW_LEGACY_DB_ONLY_RESTORE:-false}" != "true" ]; then
+    echo "[ERROR] Backup manifest not found: ${MANIFEST_FILE} (set ALLOW_LEGACY_DB_ONLY_RESTORE=true for legacy database-only dumps)."
+    exit 1
+fi
 MANIFEST_REQUIRES_UPLOADS="false"
 if [ -f "$MANIFEST_FILE" ] && grep -qE '"uploads_archive"[[:space:]]*:[[:space:]]*"' "$MANIFEST_FILE"; then
     MANIFEST_REQUIRES_UPLOADS="true"

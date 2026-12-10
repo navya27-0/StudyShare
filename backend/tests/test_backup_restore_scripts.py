@@ -148,6 +148,7 @@ exit 0
 
         test_env = os.environ.copy()
         test_env["DATABASE_URL"] = "postgresql://mock_user:mock_pass@localhost:5432/mock_db"
+        test_env["ALLOW_LEGACY_DB_ONLY_RESTORE"] = "true"
 
         db_url = "postgresql://mock_user:mock_pass@localhost:5432/mock_db"
 
@@ -156,7 +157,7 @@ exit 0
             [
                 "bash",
                 "-c",
-                f'PATH="./{rel_mock_bin}:$PATH" DATABASE_URL="{db_url}" bash infra/restore.sh {rel_bad} nonexistent-container mock_db',
+                f'PATH="./{rel_mock_bin}:$PATH" DATABASE_URL="{db_url}" ALLOW_LEGACY_DB_ONLY_RESTORE=true bash infra/restore.sh {rel_bad} nonexistent-container mock_db',
             ],
             cwd=REPO_ROOT,
             capture_output=True,
@@ -174,7 +175,7 @@ exit 0
             [
                 "bash",
                 "-c",
-                f'PATH="./{rel_mock_bin}:$PATH" DATABASE_URL="{db_url}" bash infra/restore.sh {rel_good} nonexistent-container mock_db',
+                f'PATH="./{rel_mock_bin}:$PATH" DATABASE_URL="{db_url}" ALLOW_LEGACY_DB_ONLY_RESTORE=true bash infra/restore.sh {rel_good} nonexistent-container mock_db',
             ],
             cwd=REPO_ROOT,
             capture_output=True,
@@ -649,3 +650,33 @@ def test_restore_script_fails_when_required_uploads_archive_missing():
         assert proc.returncode != 0
         combined = proc.stdout + proc.stderr
         assert "uploads archive" in combined.lower()
+
+
+@pytest.mark.skipif(not has_bash, reason="bash required to test restore.sh")
+def test_restore_script_fails_when_manifest_missing():
+    """restore.sh must fail before touching the target DB when .manifest.json is missing."""
+    import gzip
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir=REPO_ROOT) as td:
+        tmp_dir = Path(td)
+        sql_file = tmp_dir / "studyshare_20261021_020000.sql.gz"
+        with gzip.open(sql_file, "wb") as f:
+            f.write(b"SELECT 1;\n")
+
+        rel_sql = sql_file.relative_to(REPO_ROOT).as_posix()
+        env = {
+            **os.environ,
+            "DATABASE_URL": "postgresql://user:pass@localhost:5432/testdb",
+        }
+        proc = subprocess.run(
+            ["bash", "infra/restore.sh", rel_sql],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        assert proc.returncode != 0
+        combined = proc.stdout + proc.stderr
+        assert "manifest not found" in combined.lower()

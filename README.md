@@ -1,7 +1,7 @@
 # StudyShare — Course-Organized Academic Study Resource Platform
 
 [![CI Status](https://github.com/navya27-0/StudyShare/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/navya27-0/StudyShare/actions/workflows/ci.yml)
-[![Backend Tests](https://img.shields.io/badge/Pytest-108%20Tests-blue?style=flat-square&logo=pytest&logoColor=white)](backend/tests/)
+[![Backend Tests](https://img.shields.io/badge/Pytest-111%20Tests-blue?style=flat-square&logo=pytest&logoColor=white)](backend/tests/)
 [![Frontend Unit](https://img.shields.io/badge/Vitest-16%20Tests-success?style=flat-square&logo=vitest&logoColor=white)](frontend/src/test/)
 [![Browser E2E](https://img.shields.io/badge/Playwright-3%20E2E-2EAD33?style=flat-square&logo=playwright&logoColor=white)](frontend/e2e/)
 [![Code Coverage](https://img.shields.io/badge/Coverage-87%25-brightgreen?style=flat-square)](backend/tests/)
@@ -104,18 +104,18 @@ A PostgreSQL `pg_dump` alone only backs up metadata (`resources.file_url`, accou
 
 ---
 
-## Verification & Test Suites (127 Automated Tests)
+## Verification & Test Suites (130 Automated Tests)
 
 | Suite | Location | Tests | Notes |
 | :--- | :--- | :---: | :--- |
-| **Admin & Ranking** | [`backend/tests/test_admin_and_ranking.py`](backend/tests/test_admin_and_ranking.py) | 7 | Role checks, moderation actions, version-specific verification + revision reset, ranking order, cleanup |
+| **Admin & Ranking** | [`backend/tests/test_admin_and_ranking.py`](backend/tests/test_admin_and_ranking.py) | 8 | Role checks, moderation actions, conditional version verification + revision reset, ranking order, cleanup |
 | **Auth & Taxonomy** | [`backend/tests/test_auth_taxonomy_and_users.py`](backend/tests/test_auth_taxonomy_and_users.py) | 16 | Signup/login, atomic refresh-token rotation, CSRF origin validation |
 | **Interactions** | [`backend/tests/test_interactions.py`](backend/tests/test_interactions.py) | 6 | Upvotes/downvotes, 1–5★ ratings, bookmarks, reports |
-| **Resources & Uploads** | [`backend/tests/test_resources.py`](backend/tests/test_resources.py) | 25 | Unit/semester search parsing, download semantics, `409 Conflict` revision concurrency, multi-format uploads |
+| **Resources & Uploads** | [`backend/tests/test_resources.py`](backend/tests/test_resources.py) | 26 | Unit/semester search parsing, atomic download deduplication, `409 Conflict` revision concurrency, multi-format uploads |
 | **Security & Contracts** | [`backend/tests/test_security_and_contracts.py`](backend/tests/test_security_and_contracts.py) | 26 | Magic bytes, zip-bomb/path-traversal limits, fail-closed rate limit/revocation |
 | **Config Security** | [`backend/tests/test_config_security.py`](backend/tests/test_config_security.py) | 5 | Production startup validation for secrets, DB URL, debug, cookies |
 | **S3 & Governed Access** | [`backend/tests/test_storage_s3.py`](backend/tests/test_storage_s3.py) | 10 | Boto3 upload/delete, presigning, remote URL sanitization |
-| **Backup & Restore** | [`backend/tests/test_backup_restore_scripts.py`](backend/tests/test_backup_restore_scripts.py) | 12 | Script syntax, manifest checksums, `ON_ERROR_STOP=1`, SQLite Alembic upgrade, v1/v2 uploads recovery (2 live `pg_dump`/`psql` tests run on PostgreSQL CI) |
+| **Backup & Restore** | [`backend/tests/test_backup_restore_scripts.py`](backend/tests/test_backup_restore_scripts.py) | 13 | Script syntax, required manifest + checksums, `ON_ERROR_STOP=1`, SQLite Alembic upgrade, v1/v2 uploads recovery (2 live `pg_dump`/`psql` tests run on PostgreSQL CI) |
 | **E2E API Smoke Flow** | [`backend/tests/test_live_smoke_flow.py`](backend/tests/test_live_smoke_flow.py) | 1 | Signup -> login -> refresh -> upload -> inline/attachment download -> admin moderation |
 | **Frontend Unit (Vitest)** | [`frontend/src/test/`](frontend/src/test/) | 16 | `httpClient` (6), `DuplicateWarning` (3), `AuthContext` (2), `LiteMode` (2), `ResourceTypeSelector` (2), `StudentFlowGuide` (1) |
 | **Browser E2E (Playwright)** | [`frontend/e2e/studyshare.spec.ts`](frontend/e2e/studyshare.spec.ts) | 3 | Real Chrome against live FastAPI + Vite preview: search/PDF/history, Lite Mode, and 3-role upload -> verify -> v2 -> peer review |
