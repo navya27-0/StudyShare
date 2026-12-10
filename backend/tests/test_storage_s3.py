@@ -296,6 +296,11 @@ def test_s3_file_url_sanitization_prevents_moderation_bypass():
     ver1.file_size_bytes = 1048576
     ver1.page_count = 24
     ver1.uploaded_by = 10
+    ver1.is_verified = False
+    ver1.verified_by = None
+    ver1.verified_at = None
+    ver1.verified_by_name = None
+    ver1.verifier = None
     ver1.created_at = now
 
     resource.current_version = ver1

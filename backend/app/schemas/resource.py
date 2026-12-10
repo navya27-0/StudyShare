@@ -97,6 +97,10 @@ class ResourceVersionResponse(BaseModel):
     file_size_bytes: int | None = None
     page_count: int | None = None
     uploaded_by: int
+    is_verified: bool = False
+    verified_by: int | None = None
+    verified_by_name: str | None = None
+    verified_at: datetime | None = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

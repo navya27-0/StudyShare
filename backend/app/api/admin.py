@@ -11,7 +11,7 @@ from app.api.resources import _serialize_resource_item
 from app.database import get_db_session
 from app.models.enums import ReportStatus
 from app.models.interactions import ModerationAction, Report
-from app.models.resource import Resource
+from app.models.resource import Resource, ResourceVersion
 from app.models.taxonomy import Topic, Unit
 from app.models.user import User
 from app.schemas.admin import (
@@ -23,6 +23,7 @@ from app.schemas.admin import (
     ModerationActionResponse,
     ReportActionRequest,
     ResourceModerationRequest,
+    ResourceVerificationRequest,
     UserBanRequest,
 )
 from app.schemas.auth import UserResponse
@@ -242,6 +243,147 @@ async def restore_resource(
     return AdminActionSuccessResponse(
         message=f"Resource '{resource.title}' (ID {resource_id}) has been restored to public view.",
         details={"resource_id": resource_id, "is_deleted": False},
+    )
+
+
+@router.post("/resources/{resource_id}/verify", response_model=AdminActionSuccessResponse)
+async def verify_resource_version(
+    resource_id: int,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    payload: ResourceVerificationRequest | None = None,
+):
+    """
+    Faculty-verify a specific version (defaults to the current active version) of a resource.
+    Updates version verification metadata and syncs Resource.is_verified if it is the active version.
+    """
+    stmt = (
+        select(Resource).options(selectinload(Resource.versions)).where(Resource.id == resource_id)
+    )
+    resource = (await db.execute(stmt)).scalar_one_or_none()
+    if not resource:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Resource with ID {resource_id} was not found.",
+        )
+
+    target_version: ResourceVersion | None = None
+    requested_vid = payload.version_id if payload else None
+    if requested_vid is not None:
+        target_version = next((v for v in resource.versions if v.id == requested_vid), None)
+    elif resource.current_version_id is not None:
+        target_version = next(
+            (v for v in resource.versions if v.id == resource.current_version_id), None
+        )
+    elif resource.versions:
+        target_version = max(resource.versions, key=lambda v: v.version_number)
+
+    if not target_version:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Target resource version was not found.",
+        )
+
+    now = datetime.now(UTC)
+    target_version.is_verified = True
+    target_version.verified_by = current_admin.id
+    target_version.verified_at = now
+
+    if resource.current_version_id == target_version.id or resource.current_version_id is None:
+        resource.is_verified = True
+    resource.updated_at = now
+
+    note_text = (
+        payload.note
+        if payload and payload.note
+        else f"Faculty verified version v{target_version.version_number}"
+    )
+    audit_entry = ModerationAction(
+        admin_id=current_admin.id,
+        resource_id=resource.id,
+        action="verified_syllabus",
+        note=note_text,
+    )
+    db.add(audit_entry)
+    await db.commit()
+
+    return AdminActionSuccessResponse(
+        message=f"Verified '{resource.title}' (v{target_version.version_number}).",
+        details={
+            "resource_id": resource_id,
+            "version_id": target_version.id,
+            "version_number": target_version.version_number,
+            "is_verified": True,
+            "verified_by": current_admin.id,
+        },
+    )
+
+
+@router.post("/resources/{resource_id}/unverify", response_model=AdminActionSuccessResponse)
+async def unverify_resource_version(
+    resource_id: int,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    payload: ResourceVerificationRequest | None = None,
+):
+    """
+    Revoke faculty verification from a specific version (defaults to the current active version).
+    """
+    stmt = (
+        select(Resource).options(selectinload(Resource.versions)).where(Resource.id == resource_id)
+    )
+    resource = (await db.execute(stmt)).scalar_one_or_none()
+    if not resource:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Resource with ID {resource_id} was not found.",
+        )
+
+    requested_vid = payload.version_id if payload else None
+    target_version: ResourceVersion | None = None
+    if requested_vid is not None:
+        target_version = next((v for v in resource.versions if v.id == requested_vid), None)
+    elif resource.current_version_id is not None:
+        target_version = next(
+            (v for v in resource.versions if v.id == resource.current_version_id), None
+        )
+
+    if not target_version:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Target resource version was not found.",
+        )
+
+    target_version.is_verified = False
+    target_version.verified_by = None
+    target_version.verified_at = None
+
+    if resource.current_version_id == target_version.id:
+        resource.is_verified = False
+    resource.updated_at = datetime.now(UTC)
+
+    note_text = (
+        payload.note
+        if payload and payload.note
+        else f"Verification revoked for version v{target_version.version_number}"
+    )
+    audit_entry = ModerationAction(
+        admin_id=current_admin.id,
+        resource_id=resource.id,
+        action="revoked_verification",
+        note=note_text,
+    )
+    db.add(audit_entry)
+    await db.commit()
+
+    return AdminActionSuccessResponse(
+        message=f"Verification revoked for '{resource.title}' (v{target_version.version_number}).",
+        details={
+            "resource_id": resource_id,
+            "version_id": target_version.id,
+            "version_number": target_version.version_number,
+            "is_verified": False,
+        },
     )
 
 

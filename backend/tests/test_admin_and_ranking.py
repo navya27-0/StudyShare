@@ -335,3 +335,98 @@ async def test_admin_security_tables_cleanup(
     mock_db = AsyncMock()
     with pytest.raises(ValueError, match="must be a positive integer"):
         await cleanup_security_tables(mock_db, login_retention_hours=-1)
+
+
+@pytest.mark.asyncio
+async def test_version_specific_faculty_verification_and_revision_reset(
+    client: AsyncClient,
+    auth_headers: dict,
+    admin_auth_headers: dict,
+):
+    """
+    Verify faculty verification attaches to a specific version, clears when a new
+    revision is uploaded, and preserves verification history on the older version.
+    """
+    tax_res = await client.get("/api/resources/taxonomy")
+    assert tax_res.status_code == 200
+    topic_id = tax_res.json()[0]["units"][0]["topics"][0]["id"]
+
+    pdf_v1 = b"%PDF-1.4\n% v1 content\n1 0 obj <<>> endobj\n%%EOF"
+    create_res = await client.post(
+        "/api/resources",
+        data={
+            "topic_id": str(topic_id),
+            "type": "notes",
+            "title": "Verification Lifecycle Notes",
+            "semester": "4",
+        },
+        files={"file": ("notes_v1.pdf", pdf_v1, "application/pdf")},
+        headers=auth_headers,
+    )
+    assert create_res.status_code == 201
+    resource_id = create_res.json()["id"]
+    assert create_res.json()["is_verified"] is False
+
+    # Non-admin cannot verify
+    forbid_res = await client.post(
+        f"/api/admin/resources/{resource_id}/verify",
+        json={},
+        headers=auth_headers,
+    )
+    assert forbid_res.status_code == 403
+
+    # Admin verifies v1
+    verify_res = await client.post(
+        f"/api/admin/resources/{resource_id}/verify",
+        json={"note": "Checked against syllabus"},
+        headers=admin_auth_headers,
+    )
+    assert verify_res.status_code == 200
+    assert verify_res.json()["details"]["is_verified"] is True
+    assert verify_res.json()["details"]["version_number"] == 1
+
+    detail_v1 = (await client.get(f"/api/resources/{resource_id}")).json()
+    assert detail_v1["is_verified"] is True
+    v1_id = detail_v1["current_version"]["id"]
+    assert detail_v1["current_version"]["is_verified"] is True
+    assert detail_v1["current_version"]["verified_by_name"] is not None
+
+    # Contributor publishes v2 -> current resource verification resets
+    pdf_v2 = b"%PDF-1.4\n% v2 updated\n1 0 obj <<>> endobj\n%%EOF"
+    update_res = await client.put(
+        f"/api/resources/{resource_id}",
+        data={
+            "changelog": "Added solved 2025 questions",
+            "base_version_number": "1",
+        },
+        files={"file": ("notes_v2.pdf", pdf_v2, "application/pdf")},
+        headers=auth_headers,
+    )
+    assert update_res.status_code == 200
+    detail_v2 = update_res.json()
+    assert detail_v2["is_verified"] is False
+    assert detail_v2["current_version"]["version_number"] == 2
+    assert detail_v2["current_version"]["is_verified"] is False
+
+    versions_by_num = {v["version_number"]: v for v in detail_v2["versions"]}
+    assert versions_by_num[1]["id"] == v1_id
+    assert versions_by_num[1]["is_verified"] is True
+    assert versions_by_num[2]["is_verified"] is False
+
+    # Admin verifies v2 then revokes v2
+    verify_v2 = await client.post(
+        f"/api/admin/resources/{resource_id}/verify",
+        json={"version_id": versions_by_num[2]["id"]},
+        headers=admin_auth_headers,
+    )
+    assert verify_v2.status_code == 200
+    assert (await client.get(f"/api/resources/{resource_id}")).json()["is_verified"] is True
+
+    revoke_v2 = await client.post(
+        f"/api/admin/resources/{resource_id}/unverify",
+        json={"version_id": versions_by_num[2]["id"], "note": "Needs diagram fix"},
+        headers=admin_auth_headers,
+    )
+    assert revoke_v2.status_code == 200
+    assert revoke_v2.json()["details"]["is_verified"] is False
+    assert (await client.get(f"/api/resources/{resource_id}")).json()["is_verified"] is False

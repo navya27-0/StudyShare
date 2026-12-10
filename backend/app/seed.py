@@ -737,7 +737,10 @@ async def seed_data(session: AsyncSession) -> None:
 
         # Add versions
         latest_ver_id = None
-        for v in r_spec["versions"]:
+        total_vers = len(r_spec["versions"])
+        for idx, v in enumerate(r_spec["versions"]):
+            is_latest = idx == total_vers - 1
+            ver_verified = bool(r_spec["is_verified"] and is_latest)
             ver_obj = ResourceVersion(
                 resource_id=res.id,
                 version_number=v["ver"],
@@ -746,6 +749,9 @@ async def seed_data(session: AsyncSession) -> None:
                 uploaded_by=r_spec["uploader_id"],
                 file_size_bytes=v["size"],
                 page_count=v["pages"],
+                is_verified=ver_verified,
+                verified_by=prof_sharma.id if ver_verified else None,
+                verified_at=now - timedelta(days=v["days"]) if ver_verified else None,
                 created_at=now - timedelta(days=v["days"]),
             )
             session.add(ver_obj)

@@ -141,6 +141,12 @@ class ResourceVersion(Base):
     file_size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    verified_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(UTC),
@@ -154,6 +160,7 @@ class ResourceVersion(Base):
     uploader: Mapped["User"] = relationship(
         "User", back_populates="uploaded_versions", foreign_keys=[uploaded_by]
     )
+    verifier: Mapped[Optional["User"]] = relationship("User", foreign_keys=[verified_by])
 
     __table_args__ = (
         UniqueConstraint("resource_id", "version_number", name="uq_resource_version_number"),

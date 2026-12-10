@@ -18,6 +18,13 @@ class ResourceModerationRequest(BaseModel):
     )
 
 
+class ResourceVerificationRequest(BaseModel):
+    version_id: int | None = Field(
+        None, description="Specific ResourceVersion ID to verify/unverify (defaults to current)"
+    )
+    note: str | None = Field(None, max_length=1000, description="Verification note")
+
+
 class UserBanRequest(BaseModel):
     note: str | None = Field(
         None, max_length=1000, description="Reason for banning or unbanning user"
