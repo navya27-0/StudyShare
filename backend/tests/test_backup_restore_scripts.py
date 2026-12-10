@@ -240,6 +240,8 @@ def test_restore_script_live_database_failure_and_success():
 
         rel_good = good_backup.relative_to(REPO_ROOT).as_posix()
 
+        live_env = {**os.environ, "ALLOW_LEGACY_DB_ONLY_RESTORE": "true"}
+
         res_ok = subprocess.run(
             [
                 "bash",
@@ -251,7 +253,7 @@ def test_restore_script_live_database_failure_and_success():
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
-            env=os.environ,
+            env=live_env,
         )
         assert res_ok.returncode == 0, (
             f"Expected success when restoring valid SQL against live database, got: {res_ok.stdout}\n{res_ok.stderr}"
