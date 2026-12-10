@@ -1,9 +1,9 @@
 # StudyShare — Course-Organized Academic Study Resource Platform
 
 [![CI Status](https://github.com/navya27-0/StudyShare/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/navya27-0/StudyShare/actions/workflows/ci.yml)
-[![Backend Tests](https://img.shields.io/badge/Pytest-103%20Tests-blue?style=flat-square&logo=pytest&logoColor=white)](backend/tests/)
+[![Backend Tests](https://img.shields.io/badge/Pytest-108%20Tests-blue?style=flat-square&logo=pytest&logoColor=white)](backend/tests/)
 [![Frontend Unit](https://img.shields.io/badge/Vitest-16%20Tests-success?style=flat-square&logo=vitest&logoColor=white)](frontend/src/test/)
-[![Browser E2E](https://img.shields.io/badge/Playwright-2%20E2E-2EAD33?style=flat-square&logo=playwright&logoColor=white)](frontend/e2e/)
+[![Browser E2E](https://img.shields.io/badge/Playwright-3%20E2E-2EAD33?style=flat-square&logo=playwright&logoColor=white)](frontend/e2e/)
 [![Code Coverage](https://img.shields.io/badge/Coverage-87%25-brightgreen?style=flat-square)](backend/tests/)
 
 StudyShare helps university students find the right lecture notes, past exam papers, and lab manuals for their exact syllabus (`Subject -> Unit -> Topic`) without digging through group chats and unindexed folders.
@@ -65,9 +65,11 @@ Open [`http://localhost:5173`](http://localhost:5173).
 > [!NOTE]
 > Demo seeding is blocked when `ENVIRONMENT=production` unless `ALLOW_PRODUCTION_SEED=True` is explicitly set ([`backend/app/seed.py`](backend/app/seed.py)).
 
-### Option B — Deployment & CI (PostgreSQL 16 + Alembic Migrations)
+### Option B — CI & Production (PostgreSQL 16 + Alembic Migrations)
 
-Production and CI use PostgreSQL 16 with explicit schema migrations (`alembic upgrade head`) and do not run `app.seed`.
+- **Local Demo**: Uses SQLite (`test_studyshare.db`) with `alembic upgrade head` and `python -m app.seed` for instant academic demo data.
+- **GitHub Actions CI**: Runs `alembic upgrade head` and `python -m app.seed` against PostgreSQL 16 (`backend-ci` and `e2e-ci`) so migrations, live `pg_dump`/`psql` recovery, and browser flows execute against a real seeded database.
+- **Production**: Uses PostgreSQL 16 with explicit schema migrations (`alembic upgrade head` via `render.yaml` `preDeployCommand`) and **never runs `app.seed`** (`ENVIRONMENT=production` blocks seeding unless `ALLOW_PRODUCTION_SEED=True`).
 
 - **Docker Compose (Dev & Prod)**: [`infra/docker-compose.yml`](infra/docker-compose.yml) and [`infra/docker-compose.prod.yml`](infra/docker-compose.prod.yml)
 - **Render Blueprint**: [`render.yaml`](render.yaml) (FastAPI web service with `preDeployCommand: "cd backend && alembic upgrade head"`, static React site, S3/R2 storage bindings, and containerized daily backup cron)
@@ -102,21 +104,21 @@ A PostgreSQL `pg_dump` alone only backs up metadata (`resources.file_url`, accou
 
 ---
 
-## Verification & Test Suites (121 Automated Tests)
+## Verification & Test Suites (127 Automated Tests)
 
 | Suite | Location | Tests | Notes |
 | :--- | :--- | :---: | :--- |
-| **Admin & Ranking** | [`backend/tests/test_admin_and_ranking.py`](backend/tests/test_admin_and_ranking.py) | 6 | Role checks, moderation actions, ranking order, retention cleanup |
+| **Admin & Ranking** | [`backend/tests/test_admin_and_ranking.py`](backend/tests/test_admin_and_ranking.py) | 7 | Role checks, moderation actions, version-specific verification + revision reset, ranking order, cleanup |
 | **Auth & Taxonomy** | [`backend/tests/test_auth_taxonomy_and_users.py`](backend/tests/test_auth_taxonomy_and_users.py) | 16 | Signup/login, atomic refresh-token rotation, CSRF origin validation |
 | **Interactions** | [`backend/tests/test_interactions.py`](backend/tests/test_interactions.py) | 6 | Upvotes/downvotes, 1–5★ ratings, bookmarks, reports |
-| **Resources & Uploads** | [`backend/tests/test_resources.py`](backend/tests/test_resources.py) | 22 | Filtering, synonym search, version updates, multi-format uploads |
+| **Resources & Uploads** | [`backend/tests/test_resources.py`](backend/tests/test_resources.py) | 25 | Unit/semester search parsing, download semantics, `409 Conflict` revision concurrency, multi-format uploads |
 | **Security & Contracts** | [`backend/tests/test_security_and_contracts.py`](backend/tests/test_security_and_contracts.py) | 26 | Magic bytes, zip-bomb/path-traversal limits, fail-closed rate limit/revocation |
 | **Config Security** | [`backend/tests/test_config_security.py`](backend/tests/test_config_security.py) | 5 | Production startup validation for secrets, DB URL, debug, cookies |
 | **S3 & Governed Access** | [`backend/tests/test_storage_s3.py`](backend/tests/test_storage_s3.py) | 10 | Boto3 upload/delete, presigning, remote URL sanitization |
-| **Backup & Restore** | [`backend/tests/test_backup_restore_scripts.py`](backend/tests/test_backup_restore_scripts.py) | 11 | Script syntax, `ON_ERROR_STOP=1`, SQLite Alembic upgrade, uploads archive recovery (2 live `pg_dump`/`psql` tests run on PostgreSQL CI and skip on SQLite) |
+| **Backup & Restore** | [`backend/tests/test_backup_restore_scripts.py`](backend/tests/test_backup_restore_scripts.py) | 12 | Script syntax, manifest checksums, `ON_ERROR_STOP=1`, SQLite Alembic upgrade, v1/v2 uploads recovery (2 live `pg_dump`/`psql` tests run on PostgreSQL CI) |
 | **E2E API Smoke Flow** | [`backend/tests/test_live_smoke_flow.py`](backend/tests/test_live_smoke_flow.py) | 1 | Signup -> login -> refresh -> upload -> inline/attachment download -> admin moderation |
 | **Frontend Unit (Vitest)** | [`frontend/src/test/`](frontend/src/test/) | 16 | `httpClient` (6), `DuplicateWarning` (3), `AuthContext` (2), `LiteMode` (2), `ResourceTypeSelector` (2), `StudentFlowGuide` (1) |
-| **Browser E2E (Playwright)** | [`frontend/e2e/studyshare.spec.ts`](frontend/e2e/studyshare.spec.ts) | 2 | Real Chrome against live FastAPI + Vite preview: login -> search `"Dijkstra"` -> PDF + verification + version history; Lite Mode & lazy route chunks |
+| **Browser E2E (Playwright)** | [`frontend/e2e/studyshare.spec.ts`](frontend/e2e/studyshare.spec.ts) | 3 | Real Chrome against live FastAPI + Vite preview: search/PDF/history, Lite Mode, and 3-role upload -> verify -> v2 -> peer review |
 
 ### Running Checks Locally
 
@@ -193,17 +195,24 @@ flowchart TD
 
 Implemented in [`backend/app/core/ranking.py`](backend/app/core/ranking.py) and compiled directly into SQL for both PostgreSQL and SQLite:
 
-$$\text{RankingScore} = \left(2.0 \cdot R_{\text{adj}} + V_{\text{net}} + E + B_{\text{auth}}\right) \times D_{\text{recency}}$$
+$$\mathrm{RankingScore} = \left(2.0 \cdot R_{\mathrm{adj}} + V_{\mathrm{net}} + E + B_{\mathrm{auth}}\right) \times D_{\mathrm{recency}}$$
 
-1. **Bayesian Adjusted Rating ($R_{\text{adj}}$)**: Smooths star ratings toward prior $m = 3.5$ with weight $C = 3$:
-   $$R_{\text{adj}} = \frac{\text{rating\_count} \cdot \text{rating\_avg} + 3.0 \times 3.5}{\text{rating\_count} + 3.0}$$
-2. **Logarithmic Net Votes ($V_{\text{net}}$)**: Signed log scaling of community upvotes minus downvotes:
-   $$V_{\text{net}} = \text{sign}(v) \cdot \ln(1 + |v|) \cdot 1.5$$
+1. **Bayesian Adjusted Rating ($R_{\mathrm{adj}}$)**: Smooths star ratings toward prior $m = 3.5$ with weight $C = 3$:
+
+$$R_{\mathrm{adj}} = \frac{n_{\mathrm{ratings}} \cdot \bar{r} + 3.0 \times 3.5}{n_{\mathrm{ratings}} + 3.0}$$
+
+2. **Logarithmic Net Votes ($V_{\mathrm{net}}$)**: Signed log scaling of community upvotes minus downvotes:
+
+$$V_{\mathrm{net}} = \mathrm{sign}(v) \cdot \ln(1 + |v|) \cdot 1.5$$
+
 3. **Bounded Engagement ($E$)**: Downloads weighted at $1.5\times$ and passive views weighted at $0.15\times$ capped at $500$ views:
-   $$E = \ln\left(1 + 1.5 \cdot \text{downloads} + 0.15 \cdot \min(\text{views}, 500)\right)$$
-4. **Syllabus Verification Bonus ($B_{\text{auth}}$)**: $+2.0$ for faculty-verified materials (`is_verified = True`).
-5. **Recency Decay ($D_{\text{recency}}$)**: Power-law curve over a 30-day baseline:
-   $$D_{\text{recency}} = \frac{1}{\left(1 + \frac{\text{age\_in\_days}}{30}\right)^{0.4}}$$
+
+$$E = \ln\left(1 + 1.5 \cdot \mathrm{downloads} + 0.15 \cdot \min(\mathrm{views}, 500)\right)$$
+
+4. **Syllabus Verification Bonus ($B_{\mathrm{auth}}$)**: $+2.0$ for faculty-verified materials (`is_verified = True`).
+5. **Recency Decay ($D_{\mathrm{recency}}$)**: Power-law curve over a 30-day baseline:
+
+$$D_{\mathrm{recency}} = \frac{1}{\left(1 + \frac{\mathrm{age\ days}}{30}\right)^{0.4}}$$
 
 ### Governed File Delivery & Access-Token Storage
 
