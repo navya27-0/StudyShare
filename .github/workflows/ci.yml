@@ -141,3 +141,75 @@ jobs:
       - name: Build Backup Utility Image
         run: |
           docker build -t studyshare-backup:ci -f infra/Dockerfile.backup .
+
+  e2e-ci:
+    name: Browser E2E (React + FastAPI)
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}/backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: studyshare
+          POSTGRES_PASSWORD: studyshare_test
+          POSTGRES_DB: studyshare_test_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U studyshare -d studyshare_test_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "backend/requirements.txt"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+
+      - name: Install backend dependencies & seed PostgreSQL
+        env:
+          DATABASE_URL: postgresql+asyncpg://studyshare:studyshare_test@localhost:5432/studyshare_test_db
+        run: |
+          pip install -r backend/requirements.txt
+          cd backend
+          alembic upgrade head
+          python -m app.seed
+
+      - name: Install frontend dependencies, build, & install Playwright
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+          npx playwright install chromium --with-deps
+
+      - name: Run Playwright E2E against live FastAPI + Vite Preview
+        env:
+          DATABASE_URL: postgresql+asyncpg://studyshare:studyshare_test@localhost:5432/studyshare_test_db
+          CORS_ORIGINS: http://localhost:4179,http://127.0.0.1:4179
+        run: |
+          cd backend
+          uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+          BACKEND_PID=$!
+          trap "kill $BACKEND_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/api/health/live >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          cd ../frontend
+          npm run test:e2e
