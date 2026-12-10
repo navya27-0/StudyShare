@@ -430,3 +430,53 @@ async def test_version_specific_faculty_verification_and_revision_reset(
     assert revoke_v2.status_code == 200
     assert revoke_v2.json()["details"]["is_verified"] is False
     assert (await client.get(f"/api/resources/{resource_id}")).json()["is_verified"] is False
+
+
+@pytest.mark.asyncio
+async def test_verifying_older_version_does_not_mark_newer_current_version_verified(
+    client: AsyncClient,
+    auth_headers: dict,
+    admin_auth_headers: dict,
+):
+    """Verifying an older version when v2 is already current must leave resource.is_verified=False."""
+    tax_res = await client.get("/api/resources/taxonomy")
+    topic_id = tax_res.json()[0]["units"][0]["topics"][0]["id"]
+    pdf_bytes = b"%PDF-1.4\n% stale version verify\n1 0 obj <<>> endobj\n%%EOF"
+
+    create_res = await client.post(
+        "/api/resources",
+        data={
+            "topic_id": str(topic_id),
+            "type": "notes",
+            "title": "Conditional Verification Target",
+            "semester": "4",
+        },
+        files={"file": ("v1.pdf", pdf_bytes, "application/pdf")},
+        headers=auth_headers,
+    )
+    assert create_res.status_code == 201
+    rid = create_res.json()["id"]
+    v1_id = create_res.json()["current_version"]["id"]
+
+    v2_res = await client.put(
+        f"/api/resources/{rid}",
+        data={"changelog": "New unverified v2", "base_version_number": "1"},
+        files={"file": ("v2.pdf", pdf_bytes, "application/pdf")},
+        headers=auth_headers,
+    )
+    assert v2_res.status_code == 200
+    assert v2_res.json()["is_verified"] is False
+
+    # Moderator verifies v1 explicitly while v2 is current
+    verify_old = await client.post(
+        f"/api/admin/resources/{rid}/verify",
+        json={"version_id": v1_id},
+        headers=admin_auth_headers,
+    )
+    assert verify_old.status_code == 200
+
+    detail = (await client.get(f"/api/resources/{rid}")).json()
+    assert detail["is_verified"] is False
+    versions_by_num = {v["version_number"]: v for v in detail["versions"]}
+    assert versions_by_num[1]["is_verified"] is True
+    assert versions_by_num[2]["is_verified"] is False

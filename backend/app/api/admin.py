@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -289,9 +289,18 @@ async def verify_resource_version(
     target_version.verified_by = current_admin.id
     target_version.verified_at = now
 
-    if resource.current_version_id == target_version.id or resource.current_version_id is None:
-        resource.is_verified = True
-    resource.updated_at = now
+    await db.execute(
+        update(Resource)
+        .where(
+            Resource.id == resource_id,
+            or_(
+                Resource.current_version_id == target_version.id,
+                Resource.current_version_id.is_(None),
+            ),
+        )
+        .values(is_verified=True, updated_at=now)
+        .execution_options(synchronize_session=False)
+    )
 
     note_text = (
         payload.note
@@ -354,13 +363,20 @@ async def unverify_resource_version(
             detail="Target resource version was not found.",
         )
 
+    now = datetime.now(UTC)
     target_version.is_verified = False
     target_version.verified_by = None
     target_version.verified_at = None
 
-    if resource.current_version_id == target_version.id:
-        resource.is_verified = False
-    resource.updated_at = datetime.now(UTC)
+    await db.execute(
+        update(Resource)
+        .where(
+            Resource.id == resource_id,
+            Resource.current_version_id == target_version.id,
+        )
+        .values(is_verified=False, updated_at=now)
+        .execution_options(synchronize_session=False)
+    )
 
     note_text = (
         payload.note
