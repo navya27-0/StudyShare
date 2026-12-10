@@ -267,60 +267,136 @@ has_pg_dump = shutil.which("pg_dump") is not None
     not (has_bash and has_psql and has_pg_dump and live_db_url),
     reason="psql, pg_dump binaries and live DATABASE_URL required for full live roundtrip backup/restore",
 )
-def test_backup_and_restore_live_database_roundtrip():
+@pytest.mark.asyncio
+async def test_backup_and_restore_live_database_roundtrip(client, auth_headers, tmp_path: Path):
     """
-    Verify complete live database backup and restore cycle:
-    1. Run infra/backup.sh against the live PostgreSQL database.
-    2. Confirm a non-empty compressed .sql.gz backup is created.
-    3. Run infra/restore.sh using that generated backup file.
-    4. Confirm restore completes with exit code 0.
+    Verify complete live database + uploaded-file backup and restore cycle:
+    1. Upload a real PDF resource through the API.
+    2. Run infra/backup.sh with UPLOADS_DIR against live PostgreSQL.
+    3. Confirm both .sql.gz and companion _uploads.tar.gz archives are created.
+    4. Simulate data loss (remove physical file and DB record -> 404 on download).
+    5. Run infra/restore.sh and confirm GET /api/resources/{id}/file succeeds (200 OK).
     """
+    from unittest.mock import patch
+
+    from sqlalchemy import text
+
+    from app.config import get_settings
+    from app.core.storage import _local_storage_singleton
+    from tests.conftest import TestSessionLocal
+
+    settings = get_settings()
+    isolated_uploads = tmp_path / "live_uploads"
+    isolated_uploads.mkdir(parents=True, exist_ok=True)
     scratch_dir = REPO_ROOT / ".test_tmp_live_cycle"
     scratch_dir.mkdir(parents=True, exist_ok=True)
+
+    pdf_payload = (
+        b"%PDF-1.4\n% Live disaster recovery verification payload\n1 0 obj <<>> endobj\n%%EOF"
+    )
+
     try:
-        # 1. Take live backup
-        res_backup = subprocess.run(
-            [
-                "bash",
-                "infra/backup.sh",
-                "nonexistent-container",
-                str(scratch_dir.relative_to(REPO_ROOT).as_posix()),
-                "studyshare_test_db",
-            ],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            env=os.environ,
-        )
-        assert res_backup.returncode == 0, (
-            f"Live backup failed:\n{res_backup.stdout}\n{res_backup.stderr}"
-        )
-        assert "Backup written to" in res_backup.stdout
+        with (
+            patch.object(settings, "UPLOAD_DIR", str(isolated_uploads)),
+            patch.object(_local_storage_singleton, "base_dir", isolated_uploads.resolve()),
+        ):
+            # 1. Upload a real PDF resource
+            tax_res = await client.get("/api/resources/taxonomy")
+            assert tax_res.status_code == 200
+            topic_id = tax_res.json()[0]["units"][0]["topics"][0]["id"]
 
-        backups = list(scratch_dir.glob("*.sql.gz"))
-        assert len(backups) >= 1, "Expected backup archive to be created"
-        target_backup = backups[0]
-        assert target_backup.stat().st_size > 0, "Backup file is empty"
+            create_res = await client.post(
+                "/api/resources",
+                data={
+                    "topic_id": str(topic_id),
+                    "type": "notes",
+                    "title": "Backup Roundtrip Verification Notes",
+                    "semester": "3",
+                },
+                files={"file": ("backup_verify.pdf", pdf_payload, "application/pdf")},
+                headers=auth_headers,
+            )
+            assert create_res.status_code == 201, create_res.text
+            resource_id = create_res.json()["id"]
 
-        # 2. Restore that live backup
-        rel_backup = target_backup.relative_to(REPO_ROOT).as_posix()
-        res_restore = subprocess.run(
-            [
-                "bash",
-                "infra/restore.sh",
-                rel_backup,
-                "nonexistent-container",
-                "studyshare_test_db",
-            ],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            env=os.environ,
-        )
-        assert res_restore.returncode == 0, (
-            f"Live restore failed:\n{res_restore.stdout}\n{res_restore.stderr}"
-        )
-        assert "Database restored successfully" in res_restore.stdout
+            dl_before = await client.get(f"/api/resources/{resource_id}/file")
+            assert dl_before.status_code == 200
+            assert dl_before.content == pdf_payload
+
+            # 2. Take live DB + uploads backup
+            backup_env = os.environ.copy()
+            backup_env["UPLOADS_DIR"] = str(isolated_uploads)
+            res_backup = subprocess.run(
+                [
+                    "bash",
+                    "infra/backup.sh",
+                    "nonexistent-container",
+                    str(scratch_dir.relative_to(REPO_ROOT).as_posix()),
+                    "studyshare_test_db",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                env=backup_env,
+            )
+            assert res_backup.returncode == 0, (
+                f"Live backup failed:\n{res_backup.stdout}\n{res_backup.stderr}"
+            )
+            assert "Backup written to" in res_backup.stdout
+
+            backups = list(scratch_dir.glob("*.sql.gz"))
+            uploads_archives = list(scratch_dir.glob("*_uploads.tar.gz"))
+            assert len(backups) >= 1, "Expected backup archive to be created"
+            assert len(uploads_archives) >= 1, "Expected companion uploads archive to be created"
+            target_backup = backups[0]
+            assert target_backup.stat().st_size > 0, "Backup file is empty"
+
+            # 3. Wipe physical uploaded files and delete DB rows
+            shutil.rmtree(isolated_uploads)
+            isolated_uploads.mkdir(parents=True, exist_ok=True)
+            async with TestSessionLocal() as session:
+                await session.execute(
+                    text("UPDATE resources SET current_version_id = NULL WHERE id = :rid"),
+                    {"rid": resource_id},
+                )
+                await session.execute(
+                    text("DELETE FROM resource_versions WHERE resource_id = :rid"),
+                    {"rid": resource_id},
+                )
+                await session.execute(
+                    text("DELETE FROM resources WHERE id = :rid"),
+                    {"rid": resource_id},
+                )
+                await session.commit()
+
+            dl_lost = await client.get(f"/api/resources/{resource_id}/file")
+            assert dl_lost.status_code == 404
+
+            # 4. Restore live DB + companion uploads archive
+            rel_backup = target_backup.relative_to(REPO_ROOT).as_posix()
+            res_restore = subprocess.run(
+                [
+                    "bash",
+                    "infra/restore.sh",
+                    rel_backup,
+                    "nonexistent-container",
+                    "studyshare_test_db",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                env=backup_env,
+            )
+            assert res_restore.returncode == 0, (
+                f"Live restore failed:\n{res_restore.stdout}\n{res_restore.stderr}"
+            )
+            assert "Database restored successfully" in res_restore.stdout
+            assert "Uploaded files restored" in res_restore.stdout
+
+            # 5. Confirm restored resource is downloadable with exact original bytes
+            dl_after = await client.get(f"/api/resources/{resource_id}/file")
+            assert dl_after.status_code == 200
+            assert dl_after.content == pdf_payload
     finally:
         shutil.rmtree(scratch_dir, ignore_errors=True)
 
@@ -398,3 +474,104 @@ def test_validate_external_url_helper_unit():
         with pytest.raises(HTTPException) as exc_info:
             _validate_external_url(candidate)
         assert exc_info.value.status_code == 422
+
+
+def test_alembic_migrations_fresh_sqlite(tmp_path: Path):
+    """Verify Alembic migrations run cleanly from empty to head on a fresh SQLite database."""
+    import sqlite3
+    import sys
+
+    sqlite_db = tmp_path / "fresh_alembic.db"
+    env = os.environ.copy()
+    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{sqlite_db.as_posix()}"
+
+    res = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=REPO_ROOT / "backend",
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 0, f"Alembic SQLite upgrade failed:\n{res.stdout}\n{res.stderr}"
+
+    conn = sqlite3.connect(sqlite_db)
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        expected = {
+            "users",
+            "subjects",
+            "units",
+            "topics",
+            "resources",
+            "resource_versions",
+            "moderation_actions",
+            "contributor_profiles",
+            "revoked_tokens",
+            "login_attempts",
+        }
+        assert expected.issubset(tables)
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_uploads_archive_restore_preserves_downloadable_files(
+    client, auth_headers, tmp_path: Path
+):
+    """
+    Verify that archiving and restoring the uploads directory keeps uploaded resources
+    downloadable via /api/resources/{id}/file after physical disk loss.
+    """
+    import tarfile
+    from unittest.mock import patch
+
+    from app.config import get_settings
+    from app.core.storage import _local_storage_singleton
+
+    settings = get_settings()
+    uploads_dir = tmp_path / "uploads_store"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = tmp_path / "studyshare_uploads.tar.gz"
+    pdf_bytes = b"%PDF-1.4\n% Archive recovery check\n1 0 obj <<>> endobj\n%%EOF"
+
+    with (
+        patch.object(settings, "UPLOAD_DIR", str(uploads_dir)),
+        patch.object(_local_storage_singleton, "base_dir", uploads_dir.resolve()),
+    ):
+        tax_res = await client.get("/api/resources/taxonomy")
+        assert tax_res.status_code == 200
+        topic_id = tax_res.json()[0]["units"][0]["topics"][0]["id"]
+
+        create_res = await client.post(
+            "/api/resources",
+            data={
+                "topic_id": str(topic_id),
+                "type": "notes",
+                "title": "Uploads Recovery Test PDF",
+                "semester": "3",
+            },
+            files={"file": ("recovery_test.pdf", pdf_bytes, "application/pdf")},
+            headers=auth_headers,
+        )
+        assert create_res.status_code == 201
+        resource_id = create_res.json()["id"]
+
+        with tarfile.open(archive_path, "w:gz") as tar:
+            tar.add(uploads_dir, arcname=".")
+
+        # Wipe physical disk storage -> download must fail with 404
+        shutil.rmtree(uploads_dir)
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        missing_dl = await client.get(f"/api/resources/{resource_id}/file")
+        assert missing_dl.status_code == 404
+
+        # Extract backup archive -> download must succeed with original PDF bytes
+        with tarfile.open(archive_path, "r:gz") as tar:
+            tar.extractall(uploads_dir, filter="data")
+
+        restored_dl = await client.get(f"/api/resources/{resource_id}/file")
+        assert restored_dl.status_code == 200
+        assert restored_dl.content == pdf_bytes

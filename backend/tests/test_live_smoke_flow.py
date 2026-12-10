@@ -173,6 +173,12 @@ async def test_live_smoke_user_journey_e2e(client: AsyncClient):
     assert "attachment" in download_res.headers.get("content-disposition", "")
     assert download_res.content == sample_pdf_bytes
 
+    inline_res = await client.get(f"/api/resources/{resource_id}/file?inline=true")
+    assert inline_res.status_code == 200
+    assert "inline" in inline_res.headers.get("content-disposition", "")
+    assert "x-frame-options" not in inline_res.headers
+    assert inline_res.content == sample_pdf_bytes
+
     # 5d. Confirm engagement tracking incremented
     post_download_detail = await client.get(f"/api/resources/{resource_id}")
     assert post_download_detail.status_code == 200

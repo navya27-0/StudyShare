@@ -153,14 +153,14 @@ def upgrade() -> None:
     )
 
     # Add foreign key from resources to resource_versions (current_version_id)
-    op.create_foreign_key(
-        "fk_resources_current_version_id",
-        "resources",
-        "resource_versions",
-        ["current_version_id"],
-        ["id"],
-        ondelete="SET NULL",
-    )
+    with op.batch_alter_table("resources") as batch_op:
+        batch_op.create_foreign_key(
+            "fk_resources_current_version_id",
+            "resource_versions",
+            ["current_version_id"],
+            ["id"],
+            ondelete="SET NULL",
+        )
 
     # 7. Votes Table
     op.create_table(
@@ -286,7 +286,8 @@ def downgrade() -> None:
     op.drop_table("ratings")
     op.drop_table("votes")
 
-    op.drop_constraint("fk_resources_current_version_id", "resources", type_="foreignkey")
+    with op.batch_alter_table("resources") as batch_op:
+        batch_op.drop_constraint("fk_resources_current_version_id", type_="foreignkey")
     op.drop_table("resource_versions")
     op.drop_table("resources")
     op.drop_table("topics")

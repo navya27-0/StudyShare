@@ -49,8 +49,12 @@ if echo "$BACKUP_FILE" | grep -qE '^s3://'; then
     fi
 
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    COMPANION_UPLOADS_URI="${UPLOADS_BACKUP_FILE:-${BACKUP_FILE%.sql.gz}_uploads.tar.gz}"
     if [ -n "$PYTHON_CMD" ] && [ -f "${SCRIPT_DIR}/s3_transfer.py" ]; then
         ${PYTHON_CMD} "${SCRIPT_DIR}/s3_transfer.py" download "${BACKUP_FILE}" "${TMP_RESTORE_DIR}"
+        if echo "$COMPANION_UPLOADS_URI" | grep -qE '^s3://'; then
+            ${PYTHON_CMD} "${SCRIPT_DIR}/s3_transfer.py" download "${COMPANION_UPLOADS_URI}" "${TMP_RESTORE_DIR}" >/dev/null 2>&1 || true
+        fi
         BACKUP_FILE="${TMP_RESTORE_DIR}/$(basename "${BACKUP_FILE}")"
     elif command -v aws >/dev/null 2>&1; then
         TARGET_FILE="${TMP_RESTORE_DIR}/$(basename "${BACKUP_FILE}")"
@@ -59,6 +63,9 @@ if echo "$BACKUP_FILE" | grep -qE '^s3://'; then
             ENDPOINT_FLAG="--endpoint-url ${S3_ENDPOINT_URL:-${AWS_ENDPOINT_URL}}"
         fi
         aws s3 cp "${BACKUP_FILE}" "${TARGET_FILE}" ${ENDPOINT_FLAG}
+        if echo "$COMPANION_UPLOADS_URI" | grep -qE '^s3://'; then
+            aws s3 cp "${COMPANION_UPLOADS_URI}" "${TMP_RESTORE_DIR}/$(basename "${COMPANION_UPLOADS_URI}")" ${ENDPOINT_FLAG} >/dev/null 2>&1 || true
+        fi
         BACKUP_FILE="${TARGET_FILE}"
     else
         echo "[ERROR] Cannot download '${BACKUP_FILE}': neither python (with boto3) nor aws-cli is installed."
@@ -139,5 +146,33 @@ else
         echo "[ERROR] Cannot restore: Docker container '${CONTAINER_NAME}' is not running and DATABASE_URL is not set."
         send_alert "FAILURE" "Restore failed: container '${CONTAINER_NAME}' not running and no DATABASE_URL."
         exit 1
+    fi
+fi
+
+# 4. Companion local uploads restoration (ensures restored resources remain downloadable)
+UPLOADS_ARCHIVE="${UPLOADS_BACKUP_FILE:-${BACKUP_FILE%.sql.gz}_uploads.tar.gz}"
+if [ -f "$UPLOADS_ARCHIVE" ]; then
+    TARGET_UPLOADS_DIR="${UPLOADS_DIR:-${UPLOAD_DIR:-}}"
+    BACKEND_CONTAINER="${BACKEND_CONTAINER:-}"
+    if [ -z "$BACKEND_CONTAINER" ]; then
+        if [ "$CONTAINER_NAME" = "studyshare-prod-postgres" ]; then
+            BACKEND_CONTAINER="studyshare-prod-backend"
+        else
+            BACKEND_CONTAINER="studyshare-backend"
+        fi
+    fi
+
+    if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${BACKEND_CONTAINER}$"; then
+        echo "[INFO] Restoring uploads archive '${UPLOADS_ARCHIVE}' into container '${BACKEND_CONTAINER}' (/app/uploads)..."
+        docker exec "${BACKEND_CONTAINER}" mkdir -p /app/uploads
+        docker exec -i "${BACKEND_CONTAINER}" tar -xzf - -C /app/uploads < "${UPLOADS_ARCHIVE}"
+        echo "[SUCCESS] Uploaded files restored into container '${BACKEND_CONTAINER}'."
+    elif [ -n "$TARGET_UPLOADS_DIR" ]; then
+        echo "[INFO] Restoring uploads archive '${UPLOADS_ARCHIVE}' into '${TARGET_UPLOADS_DIR}'..."
+        mkdir -p "${TARGET_UPLOADS_DIR}"
+        tar -xzf "${UPLOADS_ARCHIVE}" -C "${TARGET_UPLOADS_DIR}"
+        echo "[SUCCESS] Uploaded files restored into '${TARGET_UPLOADS_DIR}'."
+    else
+        echo "[WARN] Companion uploads archive found at '${UPLOADS_ARCHIVE}', but UPLOADS_DIR is unset and no backend container is running."
     fi
 fi

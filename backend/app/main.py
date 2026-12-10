@@ -101,13 +101,22 @@ async def add_security_and_observability_headers(request: Request, call_next):
     response.headers["X-Request-ID"] = request_id
     response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.2f}"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
 
-    if not request.url.path.startswith(("/docs", "/redoc", "/openapi.json")):
+    is_inline_file = request.url.path.endswith("/file") and (
+        request.query_params.get("inline") == "true"
+    )
+    if is_inline_file:
+        allowed_ancestors = " ".join(["'self'", *settings.cors_origins_list])
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
+            f"default-src 'self'; frame-ancestors {allowed_ancestors}; object-src 'self'; base-uri 'self'"
         )
+    else:
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        if not request.url.path.startswith(("/docs", "/redoc", "/openapi.json")):
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
+            )
 
     if elapsed_ms > 1000 or response.status_code >= 500:
         logger.warning(
@@ -203,7 +212,14 @@ async def serve_governed_upload(
         )
 
     # If the resource is a valid active seeded demo record without a physical file on disk
-    if matched_resources and any(not r.is_deleted for r in matched_resources):
+    is_real_upload = normalized_key.startswith(("topic_", "resources/"))
+    is_prod = settings.ENVIRONMENT.strip().lower() in ("production", "prod")
+    if (
+        matched_resources
+        and any(not r.is_deleted for r in matched_resources)
+        and not is_real_upload
+        and not is_prod
+    ):
         if normalized_key.lower().endswith(".pdf"):
             return Response(
                 content=SEED_DEMO_PDF_BYTES,

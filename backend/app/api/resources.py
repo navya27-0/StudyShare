@@ -1206,6 +1206,9 @@ async def download_resource_file(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     current_user: Annotated[User | None, Depends(get_optional_current_user)] = None,
     version_id: int | None = Query(None, description="Optional version ID to download"),
+    inline: bool = Query(
+        False, description="Render inline for in-browser PDF preview instead of attachment download"
+    ),
 ):
     """
     Governed file download endpoint.
@@ -1274,26 +1277,30 @@ async def download_resource_file(
     safe_stem = re.sub(r"[^a-zA-Z0-9_\-]", "_", target_title)
     ext = Path(clean_path).suffix or ".pdf"
     download_filename = f"{safe_stem}{ext}"
+    disposition = "inline" if inline else "attachment"
 
     if candidate.exists() and candidate.is_file():
         return FileResponse(
             path=candidate,
             filename=download_filename,
+            content_disposition_type=disposition,
             headers={
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "private, max-age=3600",
             },
         )
 
-    # Seeded demo fallback for active demonstration items
-    if clean_path.lower().endswith(".pdf"):
+    # Seeded demo fallback for active demonstration items (never mask missing user uploads or production files)
+    is_real_upload = clean_path.startswith(("topic_", "resources/"))
+    is_prod = settings.ENVIRONMENT.strip().lower() in ("production", "prod")
+    if clean_path.lower().endswith(".pdf") and not is_real_upload and not is_prod:
         from app.main import SEED_DEMO_PDF_BYTES
 
         return Response(
             content=SEED_DEMO_PDF_BYTES,
             media_type="application/pdf",
             headers={
-                "Content-Disposition": f'attachment; filename="{download_filename}"',
+                "Content-Disposition": f'{disposition}; filename="{download_filename}"',
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "private, max-age=3600",
             },

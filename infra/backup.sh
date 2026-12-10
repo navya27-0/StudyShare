@@ -101,9 +101,34 @@ else
     fi
 fi
 
+# 3b. Companion local uploads archive (so restoring DB doesn't leave file_urls 404)
+UPLOADS_BACKUP_FILE="${BACKUP_DIR}/${DB_NAME}_${TIMESTAMP}_uploads.tar.gz"
+TARGET_UPLOADS_DIR="${UPLOADS_DIR:-${UPLOAD_DIR:-}}"
+BACKEND_CONTAINER="${BACKEND_CONTAINER:-}"
+if [ -z "$BACKEND_CONTAINER" ]; then
+    if [ "$CONTAINER_NAME" = "studyshare-prod-postgres" ]; then
+        BACKEND_CONTAINER="studyshare-prod-backend"
+    else
+        BACKEND_CONTAINER="studyshare-backend"
+    fi
+fi
+
+UPLOADS_ARCHIVED="false"
+if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${BACKEND_CONTAINER}$"; then
+    echo "[INFO] Archiving /app/uploads from container '${BACKEND_CONTAINER}'..."
+    docker exec "${BACKEND_CONTAINER}" sh -c 'mkdir -p /app/uploads && tar -czf - -C /app/uploads .' > "${UPLOADS_BACKUP_FILE}"
+    UPLOADS_ARCHIVED="true"
+elif [ -n "$TARGET_UPLOADS_DIR" ] && [ -d "$TARGET_UPLOADS_DIR" ]; then
+    echo "[INFO] Archiving local uploads directory '${TARGET_UPLOADS_DIR}'..."
+    tar -czf "${UPLOADS_BACKUP_FILE}" -C "${TARGET_UPLOADS_DIR}" .
+    UPLOADS_ARCHIVED="true"
+else
+    echo "[INFO] No local uploads directory or backend container found; assuming objects reside in S3/R2 (enable bucket versioning separately)."
+fi
+
 # 4. Rotate backups older than RETENTION_DAYS
 echo "[INFO] Rotating backups older than ${RETENTION_DAYS} days in ${BACKUP_DIR}..."
-find "${BACKUP_DIR}" -name "*.sql.gz" -type f -mtime +"${RETENTION_DAYS}" -exec rm -f {} + 2>/dev/null || true
+find "${BACKUP_DIR}" \( -name "*.sql.gz" -o -name "*_uploads.tar.gz" \) -type f -mtime +"${RETENTION_DAYS}" -exec rm -f {} + 2>/dev/null || true
 
 # 5. External durable object storage upload (AWS S3, Cloudflare R2, MinIO)
 TARGET_S3_BUCKET="${S3_BACKUP_BUCKET:-${BACKUP_S3_BUCKET:-}}"
@@ -121,6 +146,9 @@ if [ -n "$TARGET_S3_BUCKET" ]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     if [ -n "$PYTHON_CMD" ] && [ -f "${SCRIPT_DIR}/s3_transfer.py" ]; then
         ${PYTHON_CMD} "${SCRIPT_DIR}/s3_transfer.py" upload "${BACKUP_FILE}" "${TARGET_S3_BUCKET}" "${TARGET_S3_PREFIX}"
+        if [ "$UPLOADS_ARCHIVED" = "true" ] && [ -f "${UPLOADS_BACKUP_FILE}" ]; then
+            ${PYTHON_CMD} "${SCRIPT_DIR}/s3_transfer.py" upload "${UPLOADS_BACKUP_FILE}" "${TARGET_S3_BUCKET}" "${TARGET_S3_PREFIX}"
+        fi
         send_alert "SUCCESS" "Backup uploaded to s3://${TARGET_S3_BUCKET}/${TARGET_S3_PREFIX}/$(basename "${BACKUP_FILE}")"
     elif command -v aws >/dev/null 2>&1; then
         ENDPOINT_FLAG=""
@@ -128,6 +156,9 @@ if [ -n "$TARGET_S3_BUCKET" ]; then
             ENDPOINT_FLAG="--endpoint-url ${S3_ENDPOINT_URL:-${AWS_ENDPOINT_URL}}"
         fi
         aws s3 cp "${BACKUP_FILE}" "s3://${TARGET_S3_BUCKET}/${TARGET_S3_PREFIX}/$(basename "${BACKUP_FILE}")" ${ENDPOINT_FLAG}
+        if [ "$UPLOADS_ARCHIVED" = "true" ] && [ -f "${UPLOADS_BACKUP_FILE}" ]; then
+            aws s3 cp "${UPLOADS_BACKUP_FILE}" "s3://${TARGET_S3_BUCKET}/${TARGET_S3_PREFIX}/$(basename "${UPLOADS_BACKUP_FILE}")" ${ENDPOINT_FLAG}
+        fi
         echo "[SUCCESS] Uploaded ${BACKUP_FILE} via aws-cli to s3://${TARGET_S3_BUCKET}/${TARGET_S3_PREFIX}/"
         send_alert "SUCCESS" "Backup uploaded to s3://${TARGET_S3_BUCKET}/${TARGET_S3_PREFIX}/$(basename "${BACKUP_FILE}")"
     else
