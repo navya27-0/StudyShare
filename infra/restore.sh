@@ -131,15 +131,20 @@ fi
 
 echo "[INFO] Restoring database '${DB_NAME}' (User: '${DB_USER}') from '${BACKUP_FILE}' via '${CONTAINER_NAME}'..."
 
+# Strip PostgreSQL 17+ pg_dump session setting so dumps remain restorable on PostgreSQL 16 servers
+strip_pg17_compat() {
+    sed '/^SET transaction_timeout = /d'
+}
+
 if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$"; then
-    gunzip -c "${BACKUP_FILE}" | docker exec -i "${CONTAINER_NAME}" psql -v ON_ERROR_STOP=1 -U "${DB_USER}" -d "${DB_NAME}"
+    gunzip -c "${BACKUP_FILE}" | strip_pg17_compat | docker exec -i "${CONTAINER_NAME}" psql -v ON_ERROR_STOP=1 -U "${DB_USER}" -d "${DB_NAME}"
     echo "[SUCCESS] Database '${DB_NAME}' restored successfully from ${BACKUP_FILE}."
     send_alert "SUCCESS" "Database '${DB_NAME}' restored successfully from ${BACKUP_FILE}."
 else
     if [ -n "${DATABASE_URL:-}" ]; then
         echo "[INFO] Restoring via DATABASE_URL..."
         TARGET_DB_URL=$(echo "${DATABASE_URL}" | sed -E 's/^postgresql\+[a-zA-Z0-9_]+:\/\//postgresql:\/\//')
-        gunzip -c "${BACKUP_FILE}" | psql -v ON_ERROR_STOP=1 "${TARGET_DB_URL}"
+        gunzip -c "${BACKUP_FILE}" | strip_pg17_compat | psql -v ON_ERROR_STOP=1 "${TARGET_DB_URL}"
         echo "[SUCCESS] Database restored successfully via DATABASE_URL."
         send_alert "SUCCESS" "Database restored successfully via DATABASE_URL from ${BACKUP_FILE}."
     else
