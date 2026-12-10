@@ -218,10 +218,11 @@ class CounterDeduplicator:
         self, actor_key: str, resource_id: int, action: str, db: AsyncSession | None = None
     ) -> bool:
         """
-        Cross-worker deduplication check backed by engagement_events when a DB session is provided.
+        Atomic cross-worker deduplication backed by a unique bucket key in engagement_events.
         """
         now = time.time()
-        composite_key = f"{action}:{resource_id}:{actor_key}"
+        bucket = int(now // self.window_seconds)
+        composite_key = f"{action}:{resource_id}:{actor_key}:{bucket}"
         with self._lock:
             last_seen = self._seen.get(composite_key)
             if last_seen is not None and (now - last_seen) < self.window_seconds:
@@ -229,23 +230,24 @@ class CounterDeduplicator:
 
         if db is not None:
             now_dt = datetime.now(UTC)
-            cutoff_dt = now_dt - timedelta(seconds=self.window_seconds)
             try:
+                bind = db.get_bind()
+                dialect_name = bind.dialect.name if bind else "postgresql"
+                if dialect_name == "postgresql":
+                    from sqlalchemy.dialects.postgresql import insert as dialect_insert
+                else:
+                    from sqlalchemy.dialects.sqlite import insert as dialect_insert
+
                 stmt = (
-                    select(EngagementEvent.id)
-                    .where(
-                        EngagementEvent.key == composite_key,
-                        EngagementEvent.recorded_at > cutoff_dt,
-                    )
-                    .limit(1)
+                    dialect_insert(EngagementEvent)
+                    .values(key=composite_key, recorded_at=now_dt)
+                    .on_conflict_do_nothing(index_elements=["key"])
                 )
-                existing = (await db.execute(stmt)).scalar_one_or_none()
-                if existing is not None:
+                result = await db.execute(stmt)
+                if result.rowcount == 0:
                     with self._lock:
                         self._seen[composite_key] = now
                     return False
-                db.add(EngagementEvent(key=composite_key, recorded_at=now_dt))
-                await db.flush()
             except Exception as exc:
                 logger.warning("Database engagement deduplication check failed: %s", exc)
 

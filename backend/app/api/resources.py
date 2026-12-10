@@ -1253,9 +1253,9 @@ async def record_download(
     Increment download counter on resource with atomic SQL update and cross-worker deduplication.
     """
     resource = await _get_active_resource_or_404(db, resource_id)
-    incremented = await _record_download_event(db, request, resource_id, current_user)
-    new_count = resource.downloads_count + (1 if incremented else 0)
-    return {"resource_id": resource_id, "downloads_count": new_count}
+    await _record_download_event(db, request, resource_id, current_user)
+    await db.refresh(resource, attribute_names=["downloads_count"])
+    return {"resource_id": resource_id, "downloads_count": resource.downloads_count}
 
 
 @router.get("/{resource_id}/file")

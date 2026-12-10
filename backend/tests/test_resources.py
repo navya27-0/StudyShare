@@ -626,3 +626,76 @@ async def test_concurrent_revision_conflict_returns_409_and_cleans_up(
         assert conflict_v2.json()["detail"]["latest_version"] == 2
         # Rejected upload must not leave orphaned PDFs on disk
         assert len(list(uploads_dir.rglob("*.pdf"))) == 2
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_revision_updates_and_concurrent_downloads(
+    client: AsyncClient,
+    auth_headers: dict,
+    tmp_path,
+):
+    """Simultaneous v2 updates produce one 200 + one 409; concurrent downloads increment once."""
+    import asyncio
+    from unittest.mock import patch
+
+    from app.config import get_settings
+    from app.core.storage import _local_storage_singleton
+
+    settings = get_settings()
+    uploads_dir = tmp_path / "concurrent_uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    pdf_bytes = b"%PDF-1.4\n% concurrency test\n1 0 obj <<>> endobj\n%%EOF"
+
+    with (
+        patch.object(settings, "UPLOAD_DIR", str(uploads_dir)),
+        patch.object(_local_storage_singleton, "base_dir", uploads_dir.resolve()),
+    ):
+        tax_res = await client.get("/api/resources/taxonomy")
+        topic_id = tax_res.json()[0]["units"][0]["topics"][0]["id"]
+
+        create_res = await client.post(
+            "/api/resources",
+            data={
+                "topic_id": str(topic_id),
+                "type": "notes",
+                "title": "Concurrency Regression Resource",
+                "semester": "3",
+            },
+            files={"file": ("v1.pdf", pdf_bytes, "application/pdf")},
+            headers=auth_headers,
+        )
+        assert create_res.status_code == 201
+        rid = create_res.json()["id"]
+
+        # 1. Two simultaneous revision submissions against base_version_number=1
+        res_a, res_b = await asyncio.gather(
+            client.put(
+                f"/api/resources/{rid}",
+                data={"changelog": "Concurrent edit A", "base_version_number": "1"},
+                files={"file": ("a.pdf", pdf_bytes, "application/pdf")},
+                headers=auth_headers,
+            ),
+            client.put(
+                f"/api/resources/{rid}",
+                data={"changelog": "Concurrent edit B", "base_version_number": "1"},
+                files={"file": ("b.pdf", pdf_bytes, "application/pdf")},
+                headers=auth_headers,
+            ),
+        )
+        statuses = sorted([res_a.status_code, res_b.status_code])
+        assert statuses == [200, 409]
+        assert len(list(uploads_dir.rglob("*.pdf"))) == 2
+
+        # 2. Two simultaneous download requests for the same user & resource
+        dl_a, dl_b = await asyncio.gather(
+            client.post(f"/api/resources/{rid}/download", headers=auth_headers),
+            client.post(f"/api/resources/{rid}/download", headers=auth_headers),
+        )
+        assert dl_a.status_code == 200
+        assert dl_b.status_code == 200
+        assert dl_a.json()["downloads_count"] == 1
+        assert dl_b.json()["downloads_count"] == 1
+
+        fresh = await client.get(f"/api/resources/{rid}")
+        assert fresh.status_code == 200
+        assert fresh.json()["downloads_count"] == 1
