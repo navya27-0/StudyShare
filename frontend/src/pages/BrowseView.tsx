@@ -13,8 +13,10 @@ import { ResourceEmptyState } from '../components/resources/ResourceEmptyState';
 import { MostUsefulModule } from '../components/resources/MostUsefulModule';
 
 export const BrowseView: React.FC = () => {
-  const { preferences, openOnboarding } = useTheme();
-  const [viewMode, setViewMode] = useState<'dense' | 'compact'>('dense');
+  const { preferences, openOnboarding, lowBandwidthMode } = useTheme();
+  const [viewMode, setViewMode] = useState<'dense' | 'compact'>(() =>
+    lowBandwidthMode ? 'compact' : 'dense'
+  );
 
   const {
     resources,
@@ -29,7 +31,7 @@ export const BrowseView: React.FC = () => {
     fetchResources,
     handleVoteUpdate,
     handleBookmarkToggle,
-  } = useBrowseResources();
+  } = useBrowseResources(lowBandwidthMode ? 10 : 20);
 
   const isFiltering = Boolean(
     activeFilters.subject_id ||
@@ -61,8 +63,8 @@ export const BrowseView: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. 4-Step 5-Second Student Workflow Banner */}
-      {!isFiltering && <StudentFlowGuide />}
+      {/* 2. 4-Step Student Workflow Banner (hidden in Lite Mode for faster first paint) */}
+      {!isFiltering && !lowBandwidthMode && <StudentFlowGuide />}
 
       {/* 3. Personalized Your Semester Quick Jump Strip */}
       <YourSemesterStrip
@@ -109,8 +111,17 @@ export const BrowseView: React.FC = () => {
         />
       ) : (
         <div className="space-y-6">
-          {/* Top Recommendation Module if viewing default catalog */}
-          {!isFiltering && <MostUsefulModule />}
+          {/* Top Recommendation Module if viewing default catalog (reuses already-fetched items) */}
+          {!isFiltering && !lowBandwidthMode && (
+            <MostUsefulModule
+              preloadedItems={
+                (!activeFilters.sort_by || activeFilters.sort_by === 'ranked') &&
+                (activeFilters.page || 1) === 1
+                  ? resources
+                  : undefined
+              }
+            />
+          )}
 
           {/* Resource Card List */}
           <div

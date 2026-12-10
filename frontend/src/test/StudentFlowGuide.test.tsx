@@ -6,7 +6,7 @@ describe('StudentFlowGuide', () => {
   it('renders all 4 student onboarding workflow steps', () => {
     render(<StudentFlowGuide />);
 
-    expect(screen.getByText(/How to Find What You Need in 10 Seconds/i)).toBeInTheDocument();
+    expect(screen.getByText(/How to Find Course Materials/i)).toBeInTheDocument();
     expect(screen.getByText('Choose Course')).toBeInTheDocument();
     expect(screen.getByText('Pick Unit')).toBeInTheDocument();
     expect(screen.getByText('Find Notes / PYQs')).toBeInTheDocument();

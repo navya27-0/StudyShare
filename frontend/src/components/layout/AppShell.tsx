@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Layers,
@@ -23,9 +23,12 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { ErrorBoundary } from '../common/ErrorBoundary';
-import { OnboardingModal } from '../onboarding/OnboardingModal';
 import type { SubjectItem } from '../../types';
 import { taxonomyApi } from '../../services/api';
+
+const OnboardingModal = lazy(() =>
+  import('../onboarding/OnboardingModal').then((m) => ({ default: m.OnboardingModal }))
+);
 
 export const AppShell: React.FC = () => {
   const { user, logout } = useAuth();
@@ -260,12 +263,16 @@ export const AppShell: React.FC = () => {
         Skip to main content
       </a>
 
-      {/* Student Onboarding & Personalization Modal */}
-      <OnboardingModal
-        isOpen={isOnboardingOpen}
-        onClose={closeOnboarding}
-        subjects={subjects}
-      />
+      {/* Student Onboarding & Personalization Modal (loaded lazily when opened) */}
+      {isOnboardingOpen && (
+        <Suspense fallback={null}>
+          <OnboardingModal
+            isOpen={isOnboardingOpen}
+            onClose={closeOnboarding}
+            subjects={subjects}
+          />
+        </Suspense>
+      )}
 
       {/* Mobile Drawer Backdrop */}
       {mobileMenuOpen && (

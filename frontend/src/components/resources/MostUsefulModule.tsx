@@ -18,14 +18,23 @@ import type { ResourceListItem, ResourceType } from '../../types';
 
 interface MostUsefulModuleProps {
   onSelectResource?: (resourceId: number) => void;
+  preloadedItems?: ResourceListItem[];
 }
 
-export const MostUsefulModule: React.FC<MostUsefulModuleProps> = () => {
-  const [items, setItems] = useState<ResourceListItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+export const MostUsefulModule: React.FC<MostUsefulModuleProps> = ({ preloadedItems }) => {
+  const [items, setItems] = useState<ResourceListItem[]>(() =>
+    preloadedItems ? preloadedItems.slice(0, 4) : []
+  );
+  const [isLoading, setIsLoading] = useState(!preloadedItems);
   const [isCollapsed, setIsCollapsed] = useState(false);
 
   useEffect(() => {
+    if (preloadedItems) {
+      setItems(preloadedItems.slice(0, 4));
+      setIsLoading(false);
+      return;
+    }
+
     let mounted = true;
     resourcesApi
       .list({ sort_by: 'ranked', page_size: 4 })
@@ -44,7 +53,7 @@ export const MostUsefulModule: React.FC<MostUsefulModuleProps> = () => {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [preloadedItems]);
 
   const getTypeIcon = (type: ResourceType) => {
     switch (type) {

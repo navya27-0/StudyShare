@@ -934,7 +934,7 @@ export const ResourceDetailView: React.FC = () => {
                   </div>
                   <div style={{ width: '100%', height: '580px', backgroundColor: '#525659' }} className="pdf-iframe-container">
                     <iframe
-                      src={`${fileUrl}#toolbar=1&navpanes=0`}
+                      src={`${fileUrl}${fileUrl.includes('?') ? '&' : '?'}inline=true#toolbar=1&navpanes=0`}
                       title={`PDF preview of ${resource.title}`}
                       style={{ width: '100%', height: '100%', border: 'none' }}
                     />

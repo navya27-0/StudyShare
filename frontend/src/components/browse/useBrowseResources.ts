@@ -9,7 +9,7 @@ import type {
   SortByOption,
 } from '../../types';
 
-export function useBrowseResources() {
+export function useBrowseResources(pageSize = 20) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [, startTransition] = useTransition();
 
@@ -55,7 +55,7 @@ export function useBrowseResources() {
     q: currentQ,
     sort_by: currentSortBy,
     page: currentPage,
-    page_size: 20,
+    page_size: pageSize,
   };
 
   useEffect(() => {
@@ -97,6 +97,7 @@ export function useBrowseResources() {
     currentQ,
     currentSortBy,
     currentPage,
+    pageSize,
   ]);
 
   useEffect(() => {

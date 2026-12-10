@@ -14,6 +14,7 @@ import {
   GraduationCap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import { usersApi, resourcesApi } from '../services/api';
 import { ResourceCard } from '../components/resources/ResourceCard';
 import type { User, ResourceListItem, UserActivityItem } from '../types';
@@ -21,6 +22,7 @@ import type { User, ResourceListItem, UserActivityItem } from '../types';
 export const ProfileView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { user: currentUser } = useAuth();
+  const { lowBandwidthMode } = useTheme();
 
   const targetUserId = id ? parseInt(id, 10) : currentUser?.id;
 
@@ -166,7 +168,7 @@ export const ProfileView: React.FC = () => {
         >
           {/* Identity Left */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
-            {profileUser.avatar_url ? (
+            {profileUser.avatar_url && !lowBandwidthMode ? (
               <img
                 src={profileUser.avatar_url}
                 alt={`${profileUser.display_name}'s avatar profile picture`}

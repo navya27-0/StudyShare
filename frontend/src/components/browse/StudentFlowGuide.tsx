@@ -6,7 +6,7 @@ export const StudentFlowGuide: React.FC = () => {
     <div className="daq-card p-4 sm:p-5 bg-gradient-to-r from-white/[0.04] to-transparent border-white/10">
       <div className="flex items-center justify-between mb-3">
         <h2 className="font-display font-semibold text-xs uppercase tracking-wider text-white/90">
-          How to Find What You Need in 10 Seconds
+          How to Find Course Materials
         </h2>
         <span className="text-[11px] font-mono text-white/40">Student Workflow</span>
       </div>
