@@ -157,17 +157,9 @@ export const ResourceCard: React.FC<ResourceCardProps> = ({
     setIsDownloading(true);
     markResourceDownloaded(resource.id);
     setIsDownloaded(true);
-    resourcesApi
-      .recordDownload(resource.id)
-      .then((res) => {
-        setDownloadsCount(res.downloads_count);
-      })
-      .catch(() => {
-        // non-blocking telemetry
-      })
-      .finally(() => {
-        setTimeout(() => setIsDownloading(false), 400);
-      });
+    // Let the governed /api/resources/{id}/file endpoint own the authoritative server increment
+    setDownloadsCount((prev) => prev + 1);
+    setTimeout(() => setIsDownloading(false), 400);
   };
 
   // Voting action with pop animation

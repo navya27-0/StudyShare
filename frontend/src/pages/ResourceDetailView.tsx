@@ -16,23 +16,24 @@ import {
   ExternalLink,
   Clock,
   User as UserIcon,
-  History,
-  Upload,
   CheckCircle2,
   AlertTriangle,
   X,
   FileCode,
   Copy,
   Check,
-  Eye,
   ShieldCheck,
 } from 'lucide-react';
 import {
   resourcesApi,
+  adminApi,
+  ApiError,
   getDownloadedIds,
   markResourceDownloaded,
   API_BASE,
 } from '../services/api';
+import { PdfPreviewPanel } from '../components/resources/PdfPreviewPanel';
+import { VersionHistoryPanel } from '../components/resources/VersionHistoryPanel';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
@@ -74,6 +75,7 @@ export const ResourceDetailView: React.FC = () => {
   const [downloadsCount, setDownloadsCount] = useState(0);
   const [isDownloading, setIsDownloading] = useState(false);
   const [isDownloaded, setIsDownloaded] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
 
   // Copy link feedback
   const [copied, setCopied] = useState(false);
@@ -268,13 +270,11 @@ export const ResourceDetailView: React.FC = () => {
     }
   };
 
-  // Download Handler
+  // Download Handler (server /api/resources/{id}/file owns the download count increment)
   const handleDownload = async () => {
     if (!resource) return;
     setIsDownloading(true);
     try {
-      // Increment download counter via API
-      await resourcesApi.recordDownload(resource.id);
       setDownloadsCount((prev) => prev + 1);
       markResourceDownloaded(resource.id);
       setIsDownloaded(true);
@@ -385,6 +385,9 @@ export const ResourceDetailView: React.FC = () => {
     try {
       const formData = new FormData();
       formData.append('changelog', newVersionChangelog.trim());
+      if (resource.current_version?.version_number) {
+        formData.append('base_version_number', String(resource.current_version.version_number));
+      }
 
       if (resource.type === 'link') {
         formData.append('external_url', newVersionUrl.trim());
@@ -407,11 +410,43 @@ export const ResourceDetailView: React.FC = () => {
       setNewVersionChangelog('');
       setNewVersionPageCount('');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to upload new version.';
+      let msg = err instanceof Error ? err.message : 'Failed to upload new version.';
+      if (err instanceof ApiError && err.status === 409) {
+        const detail = (err.data as { detail?: { message?: string } } | null)?.detail;
+        msg =
+          detail?.message ||
+          'A newer version was published while you were editing. Your changelog note has been kept—review the latest version and submit again.';
+        void loadResourceData();
+      }
       setVersionUploadError(msg);
       showToast(msg, 'error');
     } finally {
       setIsUploadingVersion(false);
+    }
+  };
+
+  const handleToggleVerification = async () => {
+    if (!resource || user?.role !== 'admin') return;
+    setIsVerifying(true);
+    try {
+      if (resource.is_verified) {
+        await adminApi.unverifyResource(resource.id, resource.current_version?.id);
+        showToast('Verification revoked for current version.', 'info');
+      } else {
+        await adminApi.verifyResource(resource.id, resource.current_version?.id);
+        showToast(
+          `Verified v${resource.current_version?.version_number || 1} as faculty-approved.`,
+          'success',
+        );
+      }
+      await loadResourceData();
+    } catch (err: unknown) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to update verification status.',
+        'error',
+      );
+    } finally {
+      setIsVerifying(false);
     }
   };
 
@@ -588,6 +623,33 @@ export const ResourceDetailView: React.FC = () => {
           >
             <Flag size={14} aria-hidden="true" /> Report
           </button>
+          {user?.role === 'admin' && (
+            <button
+              type="button"
+              onClick={handleToggleVerification}
+              disabled={isVerifying}
+              className="touch-target"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 12px',
+                backgroundColor: resource.is_verified ? 'var(--bg-surface)' : 'var(--status-verified-bg)',
+                border: `1px solid ${resource.is_verified ? 'var(--border-subtle)' : 'var(--status-verified)'}`,
+                borderRadius: 'var(--radius-sm)',
+                fontSize: '12px',
+                fontWeight: 600,
+                color: resource.is_verified ? 'var(--text-secondary)' : 'var(--status-verified)',
+              }}
+            >
+              <ShieldCheck size={14} aria-hidden="true" />
+              {isVerifying
+                ? 'Updating...'
+                : resource.is_verified
+                  ? `Revoke v${resource.current_version?.version_number || 1}`
+                  : `Verify v${resource.current_version?.version_number || 1}`}
+            </button>
+          )}
         </div>
       </div>
 
@@ -687,6 +749,26 @@ export const ResourceDetailView: React.FC = () => {
                   }}
                 >
                   <ShieldCheck size={13} aria-hidden="true" /> Faculty verified
+                  {resource.current_version ? ` · v${resource.current_version.version_number}` : ''}
+                </div>
+              ) : resource.versions.some((v) => v.is_verified) ? (
+                <div
+                  title="A newer revision was uploaded and is awaiting faculty review"
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '3px 8px',
+                    borderRadius: '2px',
+                    backgroundColor: 'var(--bg-subdued)',
+                    color: 'var(--text-secondary)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    cursor: 'help',
+                  }}
+                >
+                  <Clock size={12} aria-hidden="true" /> Awaiting review
                 </div>
               ) : ratingCount >= 2 && ratingAvg >= 3.8 ? (
                 <div
@@ -820,546 +902,41 @@ export const ResourceDetailView: React.FC = () => {
           )}
 
           {/* File Preview Area */}
-          <div
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 'var(--radius-md)',
-              overflow: 'hidden',
-              marginBottom: '28px',
-            }}
-          >
-            {/* Preview Toolbar */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '10px 16px',
-                backgroundColor: 'var(--bg-subdued)',
-                borderBottom: '1px solid var(--border-subtle)',
-                fontSize: '12px',
-                fontWeight: 600,
-                color: 'var(--text-secondary)',
-                flexWrap: 'wrap',
-                gap: '8px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {badge.icon}
-                <span>Document Preview</span>
-                {resource.file_size_bytes ? (
-                  <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>
-                    ({formatFileSize(resource.file_size_bytes)})
-                  </span>
-                ) : null}
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                {isPdf && (
-                  <button
-                    type="button"
-                    onClick={() => setShowPdfPreview((prev) => !prev)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      fontSize: '12px',
-                      color: 'var(--text-secondary)',
-                      fontWeight: 600,
-                      padding: '3px 8px',
-                      backgroundColor: 'var(--bg-surface)',
-                      border: '1px solid var(--border-subtle)',
-                      borderRadius: 'var(--radius-sm)',
-                    }}
-                  >
-                    <Eye size={13} aria-hidden="true" />
-                    {showPdfPreview ? 'Hide Preview' : 'Preview PDF'}
-                  </button>
-                )}
-                <a
-                  href={fileUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    fontSize: '12px',
-                    color: 'var(--accent-core)',
-                    fontWeight: 600,
-                  }}
-                >
-                  <ExternalLink size={13} /> Open in new tab
-                </a>
-              </div>
-            </div>
-
-            {/* Viewer Component */}
-            {isPdf ? (
-              showPdfPreview ? (
-                <div style={{ display: 'flex', flexDirection: 'column' }}>
-                  <div
-                    className="mobile-pdf-banner"
-                    style={{
-                      display: 'none',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '10px 14px',
-                      backgroundColor: 'var(--bg-subdued)',
-                      borderBottom: '1px solid var(--border-subtle)',
-                      fontSize: '12px',
-                      gap: '8px',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <span style={{ color: 'var(--text-secondary)' }}>
-                      Viewing on phone? Open full document:
-                    </span>
-                    <a
-                      href={fileUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{
-                        color: 'var(--accent-core)',
-                        fontWeight: 600,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                      }}
-                    >
-                      <span>Full Screen PDF</span>
-                      <ExternalLink size={12} aria-hidden="true" />
-                    </a>
-                  </div>
-                  <div style={{ width: '100%', height: '580px', backgroundColor: '#525659' }} className="pdf-iframe-container">
-                    <iframe
-                      src={`${fileUrl}${fileUrl.includes('?') ? '&' : '?'}inline=true#toolbar=1&navpanes=0`}
-                      title={`PDF preview of ${resource.title}`}
-                      style={{ width: '100%', height: '100%', border: 'none' }}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div style={{ padding: '44px 24px', textAlign: 'center' }}>
-                  <FileCode size={42} style={{ color: 'var(--accent-core)', margin: '0 auto 14px' }} aria-hidden="true" />
-                  <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '17px', fontWeight: 600, marginBottom: '6px' }}>
-                    PDF Preview Paused to Save Data
-                  </h3>
-                  <p style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '420px', margin: '0 auto 20px' }}>
-                    {resource.file_size_bytes
-                      ? `File size: ${formatFileSize(resource.file_size_bytes)}${resource.page_count ? ` • ${resource.page_count} pages` : ''}. Click below to load the interactive PDF preview or download directly.`
-                      : 'Click below to load the interactive PDF preview in your browser.'}
-                  </p>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      onClick={() => setShowPdfPreview(true)}
-                      className="daq-btn-primary"
-                      style={{ padding: '10px 22px', fontSize: '13px' }}
-                    >
-                      <Eye size={15} aria-hidden="true" /> Preview PDF
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDownload}
-                      disabled={isDownloading}
-                      className="daq-btn-secondary"
-                      style={{ padding: '10px 22px', fontSize: '13px' }}
-                    >
-                      <Download size={15} aria-hidden="true" /> Download{resource.file_size_bytes ? ` (${formatFileSize(resource.file_size_bytes)})` : ''}
-                    </button>
-                  </div>
-                </div>
-              )
-            ) : isImage ? (
-              <div
-                style={{
-                  padding: '24px',
-                  textAlign: 'center',
-                  backgroundColor: '#050505',
-                  borderRadius: 'var(--radius-md)',
-                }}
-              >
-                <img
-                  src={fileUrl}
-                  alt={resource.title}
-                  style={{
-                    maxWidth: '100%',
-                    maxHeight: '520px',
-                    margin: '0 auto',
-                    objectFit: 'contain',
-                    borderRadius: '4px',
-                  }}
-                />
-              </div>
-            ) : resource.type === 'link' ? (
-              <div style={{ padding: '36px 24px', textAlign: 'center' }}>
-                <div
-                  style={{
-                    width: '56px',
-                    height: '56px',
-                    borderRadius: '50%',
-                    backgroundColor: 'var(--accent-tint)',
-                    color: 'var(--accent-core)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    margin: '0 auto 16px',
-                  }}
-                >
-                  <ExternalLink size={26} />
-                </div>
-                <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '18px', fontWeight: 600, marginBottom: '6px' }}>
-                  External Academic Resource
-                </h3>
-                <p style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '440px', margin: '0 auto 20px' }}>
-                  This material is hosted off-platform at an external repository or shared drive.
-                </p>
-                <div
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                    padding: '8px 16px',
-                    backgroundColor: 'var(--bg-subdued)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 'var(--radius-sm)',
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '12px',
-                    color: 'var(--text-secondary)',
-                    maxWidth: '100%',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    marginBottom: '20px',
-                  }}
-                >
-                  {resource.file_url}
-                </div>
-                <div>
-                  <a
-                    href={fileUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => resourcesApi.recordDownload(resource.id)}
-                    className="daq-btn-primary"
-                    style={{
-                      padding: '10px 24px',
-                      fontSize: '13px',
-                    }}
-                  >
-                    Open External Resource <ExternalLink size={15} />
-                  </a>
-                </div>
-              </div>
-            ) : (
-              <div style={{ padding: '40px 24px', textAlign: 'center' }}>
-                <FileText size={48} style={{ color: 'var(--text-muted)', margin: '0 auto 16px' }} />
-                <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '17px', fontWeight: 600, marginBottom: '6px' }}>
-                  Download to Inspect File
-                </h3>
-                <p style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '400px', margin: '0 auto 20px' }}>
-                  This document format ({resource.type.toUpperCase()}) cannot be embedded directly in the browser viewer.
-                </p>
-                <button
-                  onClick={handleDownload}
-                  disabled={isDownloading}
-                  className="daq-btn-primary"
-                  style={{
-                    padding: '10px 24px',
-                    fontSize: '13px',
-                  }}
-                >
-                  <Download size={16} /> Download File ({formatFileSize(resource.file_size_bytes)})
-                </button>
-              </div>
-            )}
-          </div>
+          <PdfPreviewPanel
+            resource={resource}
+            fileUrl={fileUrl}
+            isPdf={isPdf}
+            isImage={isImage}
+            showPdfPreview={showPdfPreview}
+            onTogglePdfPreview={() => setShowPdfPreview((prev) => !prev)}
+            isDownloading={isDownloading}
+            onDownload={handleDownload}
+            badgeIcon={badge.icon}
+            formatFileSize={formatFileSize}
+          />
 
           {/* Version History Section */}
-          <div
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 'var(--radius-md)',
-              padding: '20px 24px',
-              marginBottom: '28px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <History size={18} style={{ color: 'var(--accent-core)' }} />
-                <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '17px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Version History ({resource.versions.length})
-                </h2>
-              </div>
-
-              {isOwnerOrAdmin && !showNewVersionForm && (
-                <button
-                  type="button"
-                  onClick={() => setShowNewVersionForm(true)}
-                  aria-label="Upload new version of this resource"
-                  className="touch-target"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    color: 'var(--accent-core)',
-                    backgroundColor: 'var(--accent-tint)',
-                    padding: '6px 12px',
-                    borderRadius: 'var(--radius-sm)',
-                  }}
-                >
-                  <Upload size={14} aria-hidden="true" /> Upload New Version
-                </button>
-              )}
-            </div>
-
-            {/* Inline New Version Upload Form */}
-            {showNewVersionForm && (
-              <form
-                onSubmit={handleUploadNewVersion}
-                style={{
-                  backgroundColor: 'var(--bg-subdued)',
-                  border: '1px solid var(--border-strong)',
-                  borderRadius: 'var(--radius-sm)',
-                  padding: '18px',
-                  marginBottom: '20px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '14px',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <h3 style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                    Upload New Version (v{(resource.current_version?.version_number || 1) + 1})
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setShowNewVersionForm(false)}
-                    aria-label="Cancel new version upload"
-                    className="touch-target"
-                    style={{ padding: '4px' }}
-                  >
-                    <X size={16} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
-                  </button>
-                </div>
-
-                {versionUploadError && (
-                  <div style={{ fontSize: '13px', color: 'var(--status-danger)' }}>
-                    {versionUploadError}
-                  </div>
-                )}
-
-                {resource.type === 'link' ? (
-                  <div>
-                    <label
-                      htmlFor="new-version-url"
-                      style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}
-                    >
-                      Updated Outbound URL <span style={{ color: 'var(--accent-core)' }}>*</span>
-                    </label>
-                    <input
-                      id="new-version-url"
-                      type="url"
-                      placeholder="https://..."
-                      value={newVersionUrl}
-                      onChange={(e) => setNewVersionUrl(e.target.value)}
-                      required
-                      style={{ width: '100%' }}
-                    />
-                  </div>
-                ) : (
-                  <div>
-                    <label
-                      htmlFor="new-version-file"
-                      style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}
-                    >
-                      Replacement Document File <span style={{ color: 'var(--accent-core)' }}>*</span>
-                    </label>
-                    <input
-                      id="new-version-file"
-                      ref={newVersionFileRef}
-                      type="file"
-                      aria-label="Select replacement document file"
-                      onChange={(e) => e.target.files && setNewVersionFile(e.target.files[0])}
-                      style={{ width: '100%', fontSize: '13px' }}
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label
-                    htmlFor="new-version-changelog"
-                    style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
-                    Changelog Note <span style={{ color: 'var(--accent-core)' }}>*</span>
-                  </label>
-                  <input
-                    id="new-version-changelog"
-                    type="text"
-                    placeholder="e.g. Corrected theorem derivation on page 4, added 2024 solutions"
-                    value={newVersionChangelog}
-                    onChange={(e) => setNewVersionChangelog(e.target.value)}
-                    required
-                    style={{ width: '100%' }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                  {resource.type !== 'link' && (
-                    <div style={{ width: '140px' }}>
-                      <input
-                        type="number"
-                        placeholder="Page count"
-                        aria-label="Estimated page count"
-                        value={newVersionPageCount}
-                        onChange={(e) => setNewVersionPageCount(e.target.value === '' ? '' : Number(e.target.value))}
-                        style={{ width: '100%' }}
-                      />
-                    </div>
-                  )}
-
-                  <div style={{ display: 'flex', gap: '8px', marginLeft: 'auto' }}>
-                    <button
-                      type="button"
-                      onClick={() => setShowNewVersionForm(false)}
-                      style={{
-                        padding: '6px 14px',
-                        fontSize: '12px',
-                        border: '1px solid var(--border-subtle)',
-                        borderRadius: 'var(--radius-sm)',
-                      }}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isUploadingVersion}
-                      className="daq-btn-primary"
-                      style={{
-                        padding: '7px 20px',
-                        fontSize: '12px',
-                      }}
-                    >
-                      {isUploadingVersion ? 'Uploading...' : 'Publish Version'}
-                    </button>
-                  </div>
-                </div>
-              </form>
-            )}
-
-            {versionUploadSuccess && (
-              <div
-                style={{
-                  padding: '10px 14px',
-                  backgroundColor: 'var(--status-verified-bg)',
-                  border: '1px solid var(--status-verified)',
-                  borderRadius: 'var(--radius-sm)',
-                  fontSize: '13px',
-                  color: 'var(--status-verified)',
-                  marginBottom: '16px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                }}
-              >
-                <CheckCircle2 size={16} /> {versionUploadSuccess}
-              </div>
-            )}
-
-            {/* Versions List */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {[...resource.versions]
-                .sort((a, b) => b.version_number - a.version_number)
-                .map((ver) => {
-                  const isActive = resource.current_version?.id === ver.id;
-                  const verUrl = resolveFileUrl(ver.download_url || ver.file_url);
-
-                  return (
-                    <div
-                      key={ver.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '12px 16px',
-                        borderRadius: 'var(--radius-sm)',
-                        backgroundColor: isActive ? 'var(--bg-subdued)' : 'transparent',
-                        border: `1px solid ${isActive ? 'var(--border-strong)' : 'var(--border-subtle)'}`,
-                      }}
-                    >
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                          <span
-                            style={{
-                              fontFamily: 'var(--font-mono)',
-                              fontSize: '12px',
-                              fontWeight: 700,
-                              color: 'var(--text-primary)',
-                            }}
-                          >
-                            v{ver.version_number}
-                          </span>
-                          {isActive && (
-                            <span
-                              style={{
-                                fontFamily: 'var(--font-mono)',
-                                fontSize: '10px',
-                                fontWeight: 700,
-                                padding: '1px 6px',
-                                borderRadius: '2px',
-                                backgroundColor: 'var(--status-verified-bg)',
-                                color: 'var(--status-verified)',
-                              }}
-                            >
-                              CURRENT
-                            </span>
-                          )}
-                          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                            {formatDate(ver.created_at)}
-                          </span>
-                          {ver.file_size_bytes ? (
-                            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                              • {formatFileSize(ver.file_size_bytes)}
-                            </span>
-                          ) : null}
-                          {ver.page_count ? (
-                            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                              • {ver.page_count} pages
-                            </span>
-                          ) : null}
-                        </div>
-                        <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-                          {ver.changelog || 'No changelog description provided.'}
-                        </div>
-                      </div>
-
-                      <a
-                        href={verUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '6px 12px',
-                          fontSize: '12px',
-                          fontWeight: 600,
-                          color: 'var(--accent-core)',
-                          border: '1px solid var(--border-subtle)',
-                          borderRadius: 'var(--radius-sm)',
-                          backgroundColor: 'var(--bg-surface)',
-                        }}
-                      >
-                        <Download size={13} /> Get File
-                      </a>
-                    </div>
-                  );
-                })}
-            </div>
-          </div>
+          <VersionHistoryPanel
+            resource={resource}
+            isOwnerOrAdmin={Boolean(isOwnerOrAdmin)}
+            showNewVersionForm={showNewVersionForm}
+            onShowNewVersionForm={setShowNewVersionForm}
+            newVersionUrl={newVersionUrl}
+            onChangeNewVersionUrl={setNewVersionUrl}
+            newVersionFileRef={newVersionFileRef}
+            onChangeNewVersionFile={setNewVersionFile}
+            newVersionChangelog={newVersionChangelog}
+            onChangeNewVersionChangelog={setNewVersionChangelog}
+            newVersionPageCount={newVersionPageCount}
+            onChangeNewVersionPageCount={setNewVersionPageCount}
+            isUploadingVersion={isUploadingVersion}
+            versionUploadError={versionUploadError}
+            versionUploadSuccess={versionUploadSuccess}
+            onSubmitNewVersion={handleUploadNewVersion}
+            resolveFileUrl={resolveFileUrl}
+            formatDate={formatDate}
+            formatFileSize={formatFileSize}
+          />
         </div>
 
         {/* Right Sidebar Column: Actions, Voting, Rating, Details */}

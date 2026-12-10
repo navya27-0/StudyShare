@@ -199,6 +199,10 @@ export interface ResourceVersion {
   file_size_bytes: number | null;
   page_count: number | null;
   uploaded_by: number;
+  is_verified?: boolean;
+  verified_by?: number | null;
+  verified_by_name?: string | null;
+  verified_at?: string | null;
   created_at: string;
 }
 

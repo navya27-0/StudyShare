@@ -44,6 +44,28 @@ export const adminApi = {
     });
   },
 
+  verifyResource: async (
+    resourceId: number,
+    versionId?: number,
+    note?: string
+  ): Promise<AdminActionSuccess> => {
+    return apiRequest<AdminActionSuccess>(`/api/admin/resources/${resourceId}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ version_id: versionId, note }),
+    });
+  },
+
+  unverifyResource: async (
+    resourceId: number,
+    versionId?: number,
+    note?: string
+  ): Promise<AdminActionSuccess> => {
+    return apiRequest<AdminActionSuccess>(`/api/admin/resources/${resourceId}/unverify`, {
+      method: 'POST',
+      body: JSON.stringify({ version_id: versionId, note }),
+    });
+  },
+
   getUsers: async (params?: {
     q?: string;
     role?: string;
